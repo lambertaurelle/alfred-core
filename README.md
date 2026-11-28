@@ -48,7 +48,7 @@ git clone https://github.com/<owner>/alfred-core.git ~/Alfred && cd ~/Alfred && 
 | `contacts_lookup` | `true` | `people` | `contacts`, `contacts.other.readonly` |
 | `google_docs_suite` | `false` | `docs`, `sheets`, `slides`, `forms` | `documents`, `spreadsheets`, `presentations`, `forms.body`, `forms.responses.readonly` |
 | `drive_watcher` | `false` | `drive`, `sheets` | `drive` |
-| `signature_delegation` | `false` | Local (PDF preview only) | None (out-of-band human signing only) |
+| `signature_delegation` | `false` | Local (PDF & transparent PNG vault stamps) | None (unstamped preview; out-of-band human signing only) |
 | `mcp_gemini_bridge` | `false` | Local (`127.0.0.1:8765`) | None (OAuth 2.1 PKCE `S256` + PBKDF2 PIN) |
 
 ---

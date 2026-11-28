@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from email.utils import formataddr, parseaddr
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 FEATURE_OAUTH_MAP: dict[str, tuple[str, ...]] = {
     "drive_knowledge_sync": ("https://www.googleapis.com/auth/drive",),
@@ -360,6 +360,17 @@ class InboxFilterConfig(BaseModel):
         )
 
 
+def _parse_white_threshold(raw_val: object) -> int | None:
+    """Validate signature_png_white_threshold as None or a strict integer in 0..255."""
+    if raw_val is None:
+        return None
+    if isinstance(raw_val, bool) or not isinstance(raw_val, int):
+        raise ValueError("signature_png_white_threshold must be None or an integer in 0..255.")
+    if not 0 <= raw_val <= 255:
+        raise ValueError("signature_png_white_threshold must be between 0 and 255.")
+    return raw_val
+
+
 class SecurityConfig(BaseModel):
     """Runtime security guardrails configuration for signature vault and inbox firewall."""
 
@@ -367,6 +378,13 @@ class SecurityConfig(BaseModel):
 
     protected_signature_drive_ids: list[str] = Field(default_factory=list)
     require_spf_dkim_for_evolve_email: bool = True
+    signature_png_white_threshold: int | None = Field(default=245, ge=0, le=255)
+
+    @field_validator("signature_png_white_threshold", mode="before")
+    @classmethod
+    def _validate_white_threshold(cls, value: object) -> int | None:
+        """Reject booleans, strings, floats, and out-of-range thresholds."""
+        return _parse_white_threshold(value)
 
     @classmethod
     def from_dict(cls, raw: object) -> SecurityConfig:
@@ -381,6 +399,7 @@ class SecurityConfig(BaseModel):
         if not isinstance(raw, dict):
             return cls()
         raw_ids = raw.get("protected_signature_drive_ids", [])
+        raw_threshold = raw.get("signature_png_white_threshold", 245)
         return cls(
             protected_signature_drive_ids=(
                 [str(i).strip() for i in raw_ids if str(i).strip()]
@@ -390,6 +409,7 @@ class SecurityConfig(BaseModel):
             require_spf_dkim_for_evolve_email=bool(
                 raw.get("require_spf_dkim_for_evolve_email", True)
             ),
+            signature_png_white_threshold=_parse_white_threshold(raw_threshold),
         )
 
 

@@ -50,6 +50,7 @@ calendar:
 security:
   protected_signature_drive_ids: []
   require_spf_dkim_for_evolve_email: true
+  signature_png_white_threshold: 245  # 0..255 near-white knockout threshold for opaque PNG stamps (null to disable)
 
 mcp:
   host: "127.0.0.1"
