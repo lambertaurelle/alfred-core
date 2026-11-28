@@ -1,21 +1,28 @@
-"""Gmail API v1 connector for incremental history polling, drafts, and STARRED labels."""
+"""Gmail API v1 + Workspace MCP connector for history polling, drafts, and labels."""
 
 from __future__ import annotations
 
-import base64
-import email
-import email.policy
-import html
-import re
-from email.message import EmailMessage as MimeEmailMessage
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 from alfred.domain.models import AlfredPaths, AlfredSettings, EmailMessage
-from alfred.services.attachment_extractor import collect_message_mime_summary
+from alfred.services import workspace_mcp_adapters as mcp_adapters
+from alfred.services.gmail_mime_helpers import (
+    STRICT_IGNORED_GMAIL_LABELS,
+    decode_base64url,
+    encode_mime_message,
+    extract_send_as_identities,
+    html_to_plain_text,
+    is_http_404,
+    is_incoming_candidate,
+    parse_raw_gmail_message,
+    rewrite_draft_from_header,
+)
 from alfred.services.google_auth import GoogleOAuthService
+from alfred.services.workspace_mcp_client import WorkspaceMcpClient, WorkspaceMcpTransportError
 
-STRICT_IGNORED_GMAIL_LABELS = frozenset({"DRAFT", "SPAM", "TRASH"})
 IGNORED_GMAIL_LABELS = STRICT_IGNORED_GMAIL_LABELS
+_T = TypeVar("_T")
 
 
 class GmailHistoryExpiredError(RuntimeError):
@@ -23,32 +30,23 @@ class GmailHistoryExpiredError(RuntimeError):
 
 
 def _is_http_404(exc: BaseException) -> bool:
-    """Return True when an exception represents a Google API HTTP 404 response."""
-    resp = getattr(exc, "resp", None)
-    return getattr(resp, "status", None) == 404 or getattr(exc, "status_code", None) == 404
+    """Delegate HTTP 404 detection to gmail_mime_helpers."""
+    return is_http_404(exc)
 
 
 def _is_incoming_candidate(labels: set[str], added_in_inbox: bool = False) -> bool:
-    """Return True for incoming mail, keeping self-sent (SENT+INBOX) and dropping pure SENT."""
-    if not STRICT_IGNORED_GMAIL_LABELS.isdisjoint(labels):
-        return False
-    return not ("SENT" in labels and "INBOX" not in labels and not added_in_inbox)
+    """Delegate incoming candidate label filtering to gmail_mime_helpers."""
+    return is_incoming_candidate(labels, added_in_inbox=added_in_inbox)
 
 
 def _decode_base64url(data: str) -> str:
-    """Decode an unpadded URL-safe base64 string into UTF-8 text."""
-    padded = data + "=" * (-len(data) % 4)
-    return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8", errors="replace")
+    """Delegate base64url decoding to gmail_mime_helpers."""
+    return decode_base64url(data)
 
 
 def _html_to_plain_text(raw_html: str) -> str:
-    """Convert an HTML email body into clean readable plain text without external parsers."""
-    cleaned = re.sub(r"(?is)<(script|style)\b[^>]*>.*?</\1>", " ", raw_html)
-    cleaned = re.sub(r"(?i)<\s*(br|/p|/div|/li|/tr|/h[1-6])\b[^>]*>", "\n", cleaned)
-    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
-    unescaped = html.unescape(cleaned)
-    lines = [" ".join(line.split()) for line in unescaped.splitlines()]
-    return "\n".join(line for line in lines if line).strip()
+    """Delegate HTML-to-text conversion to gmail_mime_helpers."""
+    return html_to_plain_text(raw_html)
 
 
 class GmailService:
@@ -60,6 +58,7 @@ class GmailService:
         settings: AlfredSettings,
         gmail_client: Any | None = None,
         oauth_service: GoogleOAuthService | None = None,
+        mcp_client: WorkspaceMcpClient | None = None,
     ) -> None:
         """Initialize the Gmail API service.
 
@@ -68,12 +67,32 @@ class GmailService:
             settings: Runtime structural settings.
             gmail_client: Optional injected Gmail v1 client.
             oauth_service: Optional shared GoogleOAuthService instance.
+            mcp_client: Optional WorkspaceMcpClient for official gmailmcp routing.
         """
         self._paths = paths
         self._settings = settings
         self._gmail_client = gmail_client
         self._oauth = oauth_service or GoogleOAuthService(paths, settings)
+        self._mcp_client = mcp_client
         self._cached_addresses: frozenset[str] | None = None
+
+    def _mcp_active(self) -> bool:
+        """Return True when Workspace MCP routing is active on this connector."""
+        return self._mcp_client is not None and self._mcp_client.is_enabled()
+
+    def _call_with_mcp(
+        self,
+        mcp_fn: Callable[[WorkspaceMcpClient], _T],
+        rest_fn: Callable[[], _T],
+    ) -> _T:
+        """Execute via gmailmcp when enabled, falling back to REST only if configured."""
+        if self._mcp_client is not None and self._mcp_client.is_enabled():
+            try:
+                return mcp_fn(self._mcp_client)
+            except WorkspaceMcpTransportError:
+                if not self._mcp_client.fallback_to_rest_on_error:
+                    raise
+        return rest_fn()
 
     def get_current_history_id(self) -> str:
         """Fetch the current mailbox historyId without touching past messages."""
@@ -82,37 +101,7 @@ class GmailService:
 
     def list_send_as_identities(self) -> list[dict[str, Any]]:
         """Discover primary mailbox address and verified sendAs aliases via Gmail API."""
-        identities: dict[str, dict[str, Any]] = {}
-        client = self._require_client()
-        try:
-            profile = client.users().getProfile(userId="me").execute()
-            raw_addr = profile.get("emailAddress", "") if isinstance(profile, dict) else ""
-            primary = str(raw_addr).strip().lower()
-            if "@" in primary:
-                identities[primary] = {
-                    "email": primary, "display_name": "", "is_primary": True,
-                    "is_default": True, "verification_status": "accepted",
-                }
-        except Exception:
-            pass
-        try:
-            resp = client.users().settings().sendAs().list(userId="me").execute()
-            for entry in (resp.get("sendAs", []) if isinstance(resp, dict) else []):
-                if not isinstance(entry, dict):
-                    continue
-                addr = str(entry.get("sendAsEmail", "")).strip().lower()
-                if "@" not in addr:
-                    continue
-                identities[addr] = {
-                    "email": addr,
-                    "display_name": str(entry.get("displayName", "")).strip(),
-                    "is_primary": bool(entry.get("isPrimary", False)),
-                    "is_default": bool(entry.get("isDefault", False)),
-                    "verification_status": str(entry.get("verificationStatus", "accepted")),
-                }
-        except Exception:
-            pass
-        return sorted(identities.values(), key=lambda item: (not item["is_primary"], item["email"]))
+        return extract_send_as_identities(self._require_client())
 
     def get_authenticated_addresses(self) -> frozenset[str]:
         """Return cached lowercase primary and sendAs alias addresses for the mailbox owner."""
@@ -133,7 +122,7 @@ class GmailService:
         messages: list[EmailMessage] = []
         for msg_id, added_in_inbox in candidates:
             fetched = self._fetch_message_or_none(client, msg_id)
-            if fetched is not None and _is_incoming_candidate(
+            if fetched is not None and is_incoming_candidate(
                 set(fetched.label_ids), added_in_inbox=added_in_inbox
             ):
                 messages.append(fetched)
@@ -146,15 +135,23 @@ class GmailService:
             query: Gmail search query string (e.g. 'from:user@example.com').
             max_results: Maximum number of messages to retrieve.
         """
-        client = self._require_client()
         q_max = max(1, int(max_results))
-        resp = client.users().messages().list(userId="me", q=query, maxResults=q_max).execute()
-        results: list[EmailMessage] = []
-        for stub in resp.get("messages", []):
-            msg_id = str(stub.get("id", ""))
-            if msg_id and (fetched := self._fetch_message_or_none(client, msg_id)) is not None:
-                results.append(fetched)
-        return results
+
+        def _rest() -> list[EmailMessage]:
+            """Search Gmail messages via REST API."""
+            client = self._require_client()
+            resp = client.users().messages().list(userId="me", q=query, maxResults=q_max).execute()
+            results: list[EmailMessage] = []
+            for stub in resp.get("messages", []):
+                msg_id = str(stub.get("id", ""))
+                if msg_id and (fetched := self._fetch_message_or_none(client, msg_id)) is not None:
+                    results.append(fetched)
+            return results
+
+        return self._call_with_mcp(
+            lambda mcp: mcp_adapters.search_threads(mcp, query, max_results=q_max),
+            _rest,
+        )
 
     def get_message(self, message_id: str) -> EmailMessage | None:
         """Fetch a single Gmail message by ID read-only, or None when unavailable.
@@ -162,6 +159,12 @@ class GmailService:
         Args:
             message_id: Target Gmail message identifier.
         """
+        if self._mcp_client is not None and self._mcp_client.is_enabled():
+            try:
+                return mcp_adapters.get_message(self._mcp_client, message_id)
+            except WorkspaceMcpTransportError:
+                if not self._mcp_client.fallback_to_rest_on_error:
+                    raise
         try:
             client = self._require_client()
         except Exception:
@@ -174,8 +177,18 @@ class GmailService:
         Args:
             thread_id: Target Gmail thread identifier.
         """
-        req = self._require_client().users().threads().get(userId="me", id=thread_id, format="full")
-        return [self._parse_raw_message(raw_m) for raw_m in req.execute().get("messages", [])]
+
+        def _rest() -> list[EmailMessage]:
+            """Fetch Gmail thread messages via REST API."""
+            req = self._require_client().users().threads().get(
+                userId="me", id=thread_id, format="full"
+            )
+            return [parse_raw_gmail_message(raw_m) for raw_m in req.execute().get("messages", [])]
+
+        return self._call_with_mcp(
+            lambda mcp: mcp_adapters.get_thread(mcp, thread_id),
+            _rest,
+        )
 
     def restore_inbox_label(self, message_id: str) -> None:
         """Re-apply the INBOX label to an archived Gmail message.
@@ -183,9 +196,14 @@ class GmailService:
         Args:
             message_id: Target Gmail message identifier.
         """
-        self._require_client().users().messages().modify(
-            userId="me", id=message_id, body={"addLabelIds": ["INBOX"]}
-        ).execute()
+        self._call_with_mcp(
+            lambda mcp: mcp_adapters.update_message_labels(
+                mcp, message_id, add_label_ids=["INBOX"]
+            ),
+            lambda: self._require_client().users().messages().modify(
+                userId="me", id=message_id, body={"addLabelIds": ["INBOX"]}
+            ).execute(),
+        )
 
     def create_draft(
         self,
@@ -208,10 +226,20 @@ class GmailService:
             references: Optional RFC 2822 References header chain.
             from_addr: Optional explicit From header override (defaults to identity sendAs).
         """
-        raw = self._encode_mime(to_addr, subject, body_text, in_reply_to, references, from_addr)
-        body = {"message": {"threadId": thread_id, "raw": raw}}
-        created = self._require_client().users().drafts().create(userId="me", body=body).execute()
-        return str(created["id"])
+
+        def _rest() -> str:
+            """Create Gmail draft via REST API."""
+            raw = self._encode_mime(to_addr, subject, body_text, in_reply_to, references, from_addr)
+            body = {"message": {"threadId": thread_id, "raw": raw}}
+            created = (
+                self._require_client().users().drafts().create(userId="me", body=body).execute()
+            )
+            return str(created["id"])
+
+        return self._call_with_mcp(
+            lambda mcp: mcp_adapters.create_draft(mcp, thread_id, to_addr, subject, body_text),
+            _rest,
+        )
 
     def update_draft(
         self,
@@ -236,10 +264,22 @@ class GmailService:
             references: Optional RFC 2822 References header chain.
             from_addr: Optional explicit From header override (defaults to identity sendAs).
         """
-        raw = self._encode_mime(to_addr, subject, body_text, in_reply_to, references, from_addr)
-        body = {"message": {"threadId": thread_id, "raw": raw}}
-        res = self._require_client().users().drafts().update(userId="me", id=draft_id, body=body)
-        return str(res.execute()["id"])
+
+        def _rest() -> str:
+            """Update Gmail draft via REST API."""
+            raw = self._encode_mime(to_addr, subject, body_text, in_reply_to, references, from_addr)
+            body = {"message": {"threadId": thread_id, "raw": raw}}
+            res = self._require_client().users().drafts().update(
+                userId="me", id=draft_id, body=body
+            )
+            return str(res.execute()["id"])
+
+        return self._call_with_mcp(
+            lambda mcp: mcp_adapters.update_draft(
+                mcp, draft_id, thread_id, to_addr, subject, body_text
+            ),
+            _rest,
+        )
 
     def send_draft(
         self, draft_id: str, archive_inbox: bool = False, thread_id: str = "", unstar: bool = False
@@ -280,35 +320,7 @@ class GmailService:
 
     def _enforce_draft_from_header(self, client: Any, draft_id: str, eff_from: str) -> None:
         """Update draft MIME From header when identity.default_send_as_email is configured."""
-        try:
-            req = client.users().drafts().get(userId="me", id=draft_id, format="raw")
-            draft_obj = req.execute()
-        except Exception:
-            return
-        msg_obj = draft_obj.get("message") if isinstance(draft_obj, dict) else None
-        if not isinstance(msg_obj, dict):
-            return
-        raw_b64 = msg_obj.get("raw")
-        new_raw = ""
-        if isinstance(raw_b64, str) and raw_b64:
-            padded = raw_b64 + "=" * (-len(raw_b64) % 4)
-            parsed = email.message_from_bytes(
-                base64.urlsafe_b64decode(padded), policy=email.policy.default
-            )
-            if "From" in parsed:
-                parsed.replace_header("From", eff_from)
-            else:
-                parsed["From"] = eff_from
-            new_raw = base64.urlsafe_b64encode(parsed.as_bytes()).decode("ascii")
-        elif isinstance(msg_obj.get("payload"), dict):
-            pm = self._parse_raw_message(msg_obj)
-            new_raw = self._encode_mime(pm.recipient, pm.subject, pm.body_text, from_addr=eff_from)
-        if new_raw:
-            upd_msg: dict[str, Any] = {"raw": new_raw}
-            if msg_obj.get("threadId"):
-                upd_msg["threadId"] = str(msg_obj["threadId"])
-            body = {"id": draft_id, "message": upd_msg}
-            client.users().drafts().update(userId="me", id=draft_id, body=body).execute()
+        rewrite_draft_from_header(client, draft_id, eff_from)
 
     def archive_thread(self, thread_id: str, mark_read: bool = True, unstar: bool = False) -> None:
         """Archive an entire Gmail thread by removing INBOX (and optional UNREAD/STARRED).
@@ -319,9 +331,12 @@ class GmailService:
             unstar: When True, also remove STARRED.
         """
         remove_ids = ["INBOX", *(["UNREAD"] if mark_read else []), *(["STARRED"] if unstar else [])]
-        self._require_client().users().threads().modify(
-            userId="me", id=thread_id, body={"removeLabelIds": remove_ids}
-        ).execute()
+        self._call_with_mcp(
+            lambda mcp: mcp_adapters.unlabel_thread(mcp, thread_id, remove_ids),
+            lambda: self._require_client().users().threads().modify(
+                userId="me", id=thread_id, body={"removeLabelIds": remove_ids}
+            ).execute(),
+        )
 
     def archive_message(
         self, message_id: str, mark_read: bool = True, unstar: bool = False
@@ -334,9 +349,14 @@ class GmailService:
             unstar: When True, also remove STARRED.
         """
         remove_ids = ["INBOX", *(["UNREAD"] if mark_read else []), *(["STARRED"] if unstar else [])]
-        self._require_client().users().messages().modify(
-            userId="me", id=message_id, body={"removeLabelIds": remove_ids}
-        ).execute()
+        self._call_with_mcp(
+            lambda mcp: mcp_adapters.update_message_labels(
+                mcp, message_id, remove_label_ids=remove_ids
+            ),
+            lambda: self._require_client().users().messages().modify(
+                userId="me", id=message_id, body={"removeLabelIds": remove_ids}
+            ).execute(),
+        )
 
     def star_message(self, message_id: str) -> None:
         """Apply the STARRED label to a message requiring user action.
@@ -344,12 +364,14 @@ class GmailService:
         Args:
             message_id: Target Gmail message identifier.
         """
-        client = self._require_client()
-        client.users().messages().modify(
-            userId="me",
-            id=message_id,
-            body={"addLabelIds": ["STARRED"]},
-        ).execute()
+        self._call_with_mcp(
+            lambda mcp: mcp_adapters.update_message_labels(
+                mcp, message_id, add_label_ids=["STARRED"]
+            ),
+            lambda: self._require_client().users().messages().modify(
+                userId="me", id=message_id, body={"addLabelIds": ["STARRED"]}
+            ).execute(),
+        )
 
     def get_raw_client(self) -> Any:
         """Return the underlying Gmail v1 client, initializing it lazily when needed."""
@@ -363,9 +385,7 @@ class GmailService:
         return self._gmail_client
 
     def _collect_added_message_ids(
-        self,
-        client: Any,
-        start_history_id: str,
+        self, client: Any, start_history_id: str
     ) -> tuple[list[tuple[str, bool]], str]:
         """Paginate users.history.list and return deduplicated (msg_id, added_in_inbox) pairs."""
         seen_order: list[str] = []
@@ -383,7 +403,7 @@ class GmailService:
             try:
                 resp = client.users().history().list(**kwargs).execute()
             except Exception as exc:
-                if _is_http_404(exc):
+                if is_http_404(exc):
                     raise GmailHistoryExpiredError(
                         f"Gmail startHistoryId '{start_history_id}' expired (HTTP 404)."
                     ) from exc
@@ -395,7 +415,7 @@ class GmailService:
                     labels = {str(lbl) for lbl in msg_stub.get("labelIds", [])}
                     msg_id = str(msg_stub.get("id", ""))
                     in_inbox = "INBOX" in labels
-                    if msg_id and _is_incoming_candidate(labels, added_in_inbox=in_inbox):
+                    if msg_id and is_incoming_candidate(labels, added_in_inbox=in_inbox):
                         if msg_id not in inbox_flags:
                             seen_order.append(msg_id)
                             inbox_flags[msg_id] = in_inbox
@@ -410,55 +430,15 @@ class GmailService:
         """Fetch a Gmail message payload, returning None if deleted concurrently (HTTP 404)."""
         try:
             raw = client.users().messages().get(userId="me", id=message_id, format="full").execute()
-            return self._parse_raw_message(raw)
+            return parse_raw_gmail_message(raw)
         except Exception as exc:
-            if _is_http_404(exc):
+            if is_http_404(exc):
                 return None
             raise
 
     def _parse_raw_message(self, raw: dict[str, Any]) -> EmailMessage:
         """Normalize a raw Gmail API message dictionary into an EmailMessage."""
-        payload = raw.get("payload", {})
-        headers = {
-            str(h.get("name", "")).lower(): str(h.get("value", ""))
-            for h in payload.get("headers", [])
-        }
-        html_b64 = self._find_mime_part_data(payload, "text/html")
-        raw_html = _decode_base64url(html_b64) if html_b64 else ""
-        plain_b64 = self._find_mime_part_data(payload, "text/plain")
-        fallback_txt = _html_to_plain_text(raw_html) if raw_html else ""
-        body_text = _decode_base64url(plain_b64) if plain_b64 else fallback_txt
-        mimes, filenames = self._collect_mime_metadata(payload)
-        return EmailMessage(
-            message_id=str(raw["id"]),
-            thread_id=str(raw.get("threadId", "")),
-            sender=headers.get("from", ""),
-            recipient=headers.get("to", ""),
-            subject=headers.get("subject", ""),
-            snippet=str(raw.get("snippet", "")),
-            body_text=body_text,
-            raw_html=raw_html,
-            headers=headers,
-            label_ids=[str(lbl) for lbl in raw.get("labelIds", [])],
-            mime_types=mimes,
-            attachment_filenames=filenames,
-        )
-
-    def _collect_mime_metadata(self, payload: dict[str, Any]) -> tuple[list[str], list[str]]:
-        """Collect lowercase MIME types and non-inline attachment filenames via extractor."""
-        return collect_message_mime_summary(payload)
-
-    def _find_mime_part_data(self, payload: dict[str, Any], target_mime: str) -> str:
-        """Recursively find base64url body data for target_mime in a Gmail MIME tree."""
-        mime_type = str(payload.get("mimeType", "")).lower()
-        body_data = payload.get("body", {}).get("data")
-        if mime_type == target_mime and body_data:
-            return str(body_data)
-        for part in payload.get("parts", []):
-            found = self._find_mime_part_data(part, target_mime)
-            if found:
-                return found
-        return ""
+        return parse_raw_gmail_message(raw)
 
     def _encode_mime(
         self,
@@ -470,16 +450,12 @@ class GmailService:
         from_addr: str = "",
     ) -> str:
         """Encode an RFC 2822 UTF-8 email message into URL-safe base64."""
-        mime = MimeEmailMessage()
         eff_from = from_addr.strip() or self._settings.identity.format_from_header()
-        if eff_from:
-            mime["From"] = eff_from
-        mime["To"] = to_addr
-        mime["Subject"] = subject
-        if in_reply_to:
-            mime["In-Reply-To"] = in_reply_to
-            mime["References"] = references or in_reply_to
-        elif references:
-            mime["References"] = references
-        mime.set_content(body_text)
-        return base64.urlsafe_b64encode(mime.as_bytes()).decode("ascii")
+        return encode_mime_message(
+            to_addr,
+            subject,
+            body_text,
+            in_reply_to=in_reply_to,
+            references=references,
+            from_addr=eff_from,
+        )

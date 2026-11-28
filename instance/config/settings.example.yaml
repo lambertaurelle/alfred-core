@@ -24,10 +24,10 @@ identity:
 
 models:
   orchestrator_model: "gemini-pro-orchestrator"
-  light_model: "gemini-pro-orchestrator-neon"
-  light_effort: ""
-  trace_model: "gemini-pro-orchestrator-neon"
-  trace_effort: ""
+  light_model: "gemini-4-hydrogen-high"
+  light_effort: "high"
+  trace_model: "gemini-4-hydrogen-high"
+  trace_effort: "high"
 
 google:
   referentiel_drive_folder_name: "_ALFRED_REFERENTIEL_"
@@ -65,5 +65,12 @@ routines:
   spawn_agy: true
   cognitive_agy: true
   backup_instance_config_to_drive: true
+
+workspace_mcp:
+  mode: "auto"
+  use_separate_agent_oauth: true
+  fallback_to_rest_on_error: true
+  timeout_seconds: 30.0
+  endpoint_overrides: {}
 
 extensions: {}

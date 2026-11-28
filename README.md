@@ -37,6 +37,8 @@ git clone https://github.com/<owner>/alfred-core.git ~/Alfred && cd ~/Alfred && 
 1. **Google Auth Platform $\rightarrow$ Audience**: select *External* (or *Testing* if prompted), click **`+ Add users`** under **Test users**, add your Gmail address, and click **`Save`**.
 2. **Clients $\rightarrow$ `+ Create client`**: pick **`Desktop app`**, name it `Alfred`, click **`Create`**, then **`Download JSON`**.
 3. **Direct SSH Paste**: paste the downloaded JSON directly into the terminal (no `scp` needed; saved `0600` in `instance/secrets/`), then approve the OAuth URL from `alfred auth-google --no-browser`.
+- **Google Workspace MCP v1 (Standard Free Tier)**: `alfred bootstrap-gcp` also enables `*mcp.googleapis.com` APIs for agentic MCP v1 transport (`workspace_mcp.mode: auto`).
+- **Optional Dedicated AI-Agent OAuth Client**: create a second client checking *"Use this client for an AI-powered agent"* and mint its isolated token via `alfred auth-google --agent` (or `alfred bootstrap-gcp --agent-oauth`).
 
 | Module (`features.*`) | Default | Enabled GCP APIs | OAuth2 Scopes (`https://www.googleapis.com/auth/...`) |
 | :--- | :---: | :--- | :--- |
@@ -57,12 +59,12 @@ git clone https://github.com/<owner>/alfred-core.git ~/Alfred && cd ~/Alfred && 
 
 | Workspace | Role | Model | Execution After `Proceed` |
 | :--- | :--- | :--- | :--- |
-| `alfred-onboard` | Diagnostics, feature flags, OAuth2 & Drive taxonomy | `gemini-pro-orchestrator` | `plan-executor` (`Orchestrator (Neon)`) |
-| `alfred-life` | Chief of Staff hub, multi-source studies & MCP bridge | `gemini-pro-orchestrator` | `plan-executor` (`Orchestrator (Neon)`) |
-| `alfred-inbox` | Bilingual email triage, Drive attachments & `sendAs` drafts | `gemini-pro-orchestrator-neon` | `plan-executor` (`Orchestrator (Neon)`) |
-| `alfred-calendar` | Multi-calendar `[HOLD]`s, bookings & FreeBusy lookup | `gemini-pro-orchestrator-neon` | `plan-executor` (`Orchestrator (Neon)`) |
-| `alfred-tasks` | Google Tasks (RFC 3339) & Google Contacts | `gemini-pro-orchestrator-neon` | `plan-executor` (`Orchestrator (Neon)`) |
-| `alfred-drive` | Non-destructive Drive governance & delta watcher (`watch-drive`) | `gemini-pro-orchestrator-neon` | `plan-executor` / `drive-custodian` (`Orchestrator (Neon)`) |
+| `alfred-onboard` | Diagnostics, feature flags, OAuth2 & Drive taxonomy | `gemini-pro-orchestrator` | `plan-executor` (`Hydrogen`) |
+| `alfred-life` | Chief of Staff hub, multi-source studies & MCP bridge | `gemini-pro-orchestrator` | `plan-executor` (`Hydrogen`) |
+| `alfred-inbox` | Bilingual email triage, Drive attachments & `sendAs` drafts | `gemini-4-hydrogen-high` (`--effort high`) | `plan-executor` (`Hydrogen`) |
+| `alfred-calendar` | Multi-calendar `[HOLD]`s, bookings & FreeBusy lookup | `gemini-4-hydrogen-high` (`--effort high`) | `plan-executor` (`Hydrogen`) |
+| `alfred-tasks` | Google Tasks (RFC 3339) & Google Contacts | `gemini-4-hydrogen-high` (`--effort high`) | `plan-executor` (`Hydrogen`) |
+| `alfred-drive` | Non-destructive Drive governance & delta watcher (`watch-drive`) | `gemini-4-hydrogen-high` (`--effort high`) | `plan-executor` / `drive-custodian` (`Hydrogen`) |
 | `alfred-evolve` | `instance/`, `local-fork`, or `upstream-pr` PRs | `gemini-pro-orchestrator` | `tdd-red` -> `tdd-green` -> `doc-maintainer` -> `tdd-verifier` |
 
 ```bash

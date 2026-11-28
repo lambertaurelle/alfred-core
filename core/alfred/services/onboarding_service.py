@@ -10,6 +10,11 @@ import yaml
 
 from alfred.domain.feature_models import FeatureFlagsConfig, IdentityConfig, McpServerConfig
 from alfred.domain.models import AlfredPaths, AlfredSettings
+from alfred.domain.workspace_mcp_models import (
+    WorkspaceMcpConfig,
+    WorkspaceMcpMode,
+    compute_workspace_mcp_gcp_apis,
+)
 from alfred.repositories.json_repository import atomic_write_text
 from alfred.repositories.state_store import StateStore
 from alfred.services.gcp_bootstrap_service import GcpBootstrapService
@@ -35,6 +40,21 @@ class OnboardingService:
         self._settings = settings or AlfredSettings.load(paths)
         self._state_store = state_store or StateStore(paths)
 
+    def _inspect_agent_mcp_status(self) -> dict[str, Any]:
+        """Inspect Workspace MCP mode, required APIs, and agent OAuth presence."""
+        agent_client_ok = any(
+            (self._paths.secrets_dir / name).is_file()
+            for name in ("agent_client_secrets.json", "agent_client_secret.json")
+        )
+        return {
+            "workspace_mcp_mode": self._settings.workspace_mcp.mode.value,
+            "mcp_apis_required": compute_workspace_mcp_gcp_apis(
+                self._settings.features, self._settings.workspace_mcp
+            ),
+            "agent_oauth_client_configured": agent_client_ok,
+            "agent_token_present": (self._paths.secrets_dir / "agent_token.json").is_file(),
+        }
+
     def inspect_live_status(self) -> dict[str, Any]:
         """Inspect live instance state, OAuth scope delta, and knowledge files without raw secrets.
 
@@ -50,9 +70,7 @@ class OnboardingService:
         token_exists = token_file.is_file()
         granted_scopes = self._read_granted_scopes(token_file) if token_exists else []
         required_scopes = self._settings.features.compute_oauth_scopes()
-        granted_set = set(granted_scopes)
-        missing_scopes = [scope for scope in required_scopes if scope not in granted_set]
-
+        missing_scopes = [s for s in required_scopes if s not in set(granted_scopes)]
         knowledge_files = (
             sorted(p.name for p in self._paths.knowledge_dir.glob("*.md") if p.is_file())
             if self._paths.knowledge_dir.is_dir()
@@ -64,13 +82,7 @@ class OnboardingService:
             or self._settings.mcp.public_url
         )
         is_live = any(
-            (
-                settings_exists,
-                client_secrets_exists,
-                token_exists,
-                drive_indexed,
-                bool(knowledge_files),
-            )
+            (settings_exists, client_secrets_exists, token_exists, drive_indexed, knowledge_files)
         )
         gcloud_status = GcpBootstrapService(self._paths, self._settings).inspect_gcloud()
         return {
@@ -86,6 +98,7 @@ class OnboardingService:
             "knowledge_files": knowledge_files,
             "drive_indexed": drive_indexed,
             "mcp_configured": mcp_configured,
+            **self._inspect_agent_mcp_status(),
             "gcloud_installed": gcloud_status.installed,
             "gcloud_account": gcloud_status.active_account,
             "gcp_project_id": gcloud_status.current_project,
@@ -102,28 +115,38 @@ class OnboardingService:
         """
         active_features = features or self._settings.features
         apis = active_features.compute_gcp_apis()
+        mcp_apis = compute_workspace_mcp_gcp_apis(
+            active_features, WorkspaceMcpConfig(mode=WorkspaceMcpMode.AUTO)
+        )
+        all_apis = [*apis, *(a for a in mcp_apis if a not in apis)]
         scopes = active_features.compute_oauth_scopes()
         api_lines = "\n".join(
-            f"- [{api}](https://console.cloud.google.com/apis/library/{api})" for api in apis
+            f"- [{api}](https://console.cloud.google.com/apis/library/{api})" for api in all_apis
         )
         scope_lines = "\n".join(f"- `{scope}`" for scope in scopes)
         secrets_dest = self._paths.secrets_dir / "client_secrets.json"
+        agent_dest = self._paths.secrets_dir / "agent_client_secrets.json"
         return (
             "# Google Cloud OAuth 2.0 Guide — Alfred Family Office\n\n"
             "## 1. Create or Select the Google Cloud Project\n"
             "- Open: [Create a GCP Project](https://console.cloud.google.com/projectcreate)\n\n"
-            "## 2. Enable Only Required APIs (1-Click Links)\n"
+            "## 2. Enable Only Required REST & Workspace MCP APIs (1-Click Links)\n"
             f"{api_lines or '- (No Google APIs enabled)'}\n\n"
             "## 3. Configure Google Auth Platform & OAuth 2.0 Scopes\n"
             "- Configure scopes: "
             "[Google Auth Scopes](https://console.cloud.google.com/auth/scopes)\n"
             f"{scope_lines or '- (No OAuth scopes required)'}\n\n"
-            "## 4. Create the OAuth 2.0 Desktop Client (`client_secrets.json`)\n"
+            "## 4. Create the Primary & Dedicated AI-Agent OAuth 2.0 Clients\n"
             "- Open: [Google Auth Clients](https://console.cloud.google.com/auth/clients)\n"
             "- Create a **Desktop App** client and save the file "
-            f"to `{secrets_dest}` (`client_secrets.json`).\n\n"
-            "## 5. Generate `token.json` (Local or Headless SSH Server)\n"
-            "- Local workstation: `alfred auth-google`\n"
+            f"to `{secrets_dest}` (`client_secrets.json`).\n"
+            "- Optional (recommended for Google Workspace MCP v1): create a second client choosing "
+            "**Use this client for an AI-powered agent** and save it "
+            f"to `{agent_dest}` (`agent_client_secrets.json`).\n\n"
+            "## 5. Generate `token.json` & `agent_token.json` (Local or Headless SSH Server)\n"
+            "- Primary workstation: `alfred auth-google`\n"
+            "- Dedicated Workspace MCP agent: `alfred auth-google --agent --no-browser` "
+            "(or `alfred bootstrap-gcp --agent-oauth`)\n"
             "- Remote SSH server: `alfred auth-google --no-browser` "
             "(paste the `http://localhost:...` URL or `code`), or in 2 steps: "
             "`alfred auth-google --print-url` then `alfred auth-google --redirect-url \"<url>\"`.\n"
@@ -134,8 +157,9 @@ class OnboardingService:
         features: FeatureFlagsConfig | None = None,
         identity: IdentityConfig | None = None,
         mcp: McpServerConfig | None = None,
+        workspace_mcp: WorkspaceMcpConfig | None = None,
     ) -> Path:
-        """Persist updated features, identity, mcp, and computed scopes into settings.yaml.
+        """Persist updated features, identity, mcp, workspace_mcp, and scopes into settings.yaml.
 
         Leaves existing instance/data/knowledge/*.md files 100% untouched byte-for-byte.
 
@@ -143,6 +167,7 @@ class OnboardingService:
             features: Optional updated FeatureFlagsConfig.
             identity: Optional updated IdentityConfig.
             mcp: Optional updated McpServerConfig.
+            workspace_mcp: Optional updated WorkspaceMcpConfig.
 
         Returns:
             Resolved Path to the written instance/config/settings.yaml file.
@@ -150,6 +175,7 @@ class OnboardingService:
         eff_features = features if features is not None else self._settings.features
         eff_identity = identity if identity is not None else self._settings.identity
         eff_mcp = mcp if mcp is not None else self._settings.mcp
+        eff_ws_mcp = workspace_mcp if workspace_mcp is not None else self._settings.workspace_mcp
         eff_scopes = eff_features.compute_oauth_scopes()
 
         updated_settings = self._settings.model_copy(
@@ -157,6 +183,7 @@ class OnboardingService:
                 "features": eff_features,
                 "identity": eff_identity,
                 "mcp": eff_mcp,
+                "workspace_mcp": eff_ws_mcp,
                 "oauth_scopes": eff_scopes,
             }
         )
@@ -214,6 +241,7 @@ class OnboardingService:
             "calendar": cfg.calendar.model_dump(mode="json"),
             "security": cfg.security.model_dump(mode="json"),
             "mcp": cfg.mcp.model_dump(mode="json"),
+            "workspace_mcp": cfg.workspace_mcp.model_dump(mode="json"),
             "antigravity": {
                 "binary_path": cfg.agy_binary,
                 "remote_control_service": cfg.agy_remote_control_service,

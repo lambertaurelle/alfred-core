@@ -1,12 +1,17 @@
-"""Google Tasks v1 connector supporting tasklists, subtasks, due dates, and feature flags."""
+"""Google Tasks v1 + tasksmcp connector supporting tasklists, subtasks, and due dates."""
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 from alfred.domain.models import AlfredPaths, AlfredSettings
 from alfred.domain.tasks_models import GoogleTaskItem, GoogleTaskListItem
+from alfred.services import workspace_mcp_adapters as mcp_adapters
 from alfred.services.google_auth import GoogleOAuthService
+from alfred.services.workspace_mcp_client import WorkspaceMcpClient, WorkspaceMcpTransportError
+
+_T = TypeVar("_T")
 
 
 class TasksFeatureDisabledError(RuntimeError):
@@ -32,6 +37,7 @@ class TasksService:
         settings: AlfredSettings,
         tasks_client: Any | None = None,
         oauth_service: GoogleOAuthService | None = None,
+        mcp_client: WorkspaceMcpClient | None = None,
     ) -> None:
         """Initialize the Google Tasks service.
 
@@ -40,15 +46,37 @@ class TasksService:
             settings: Runtime structural settings including features.tasks_management.
             tasks_client: Optional injected Google Tasks v1 discovery resource.
             oauth_service: Optional shared GoogleOAuthService instance.
+            mcp_client: Optional WorkspaceMcpClient for official tasksmcp routing.
         """
         self._paths = paths
         self._settings = settings
         self._tasks_client = tasks_client
         self._oauth = oauth_service or GoogleOAuthService(paths, settings)
+        self._mcp_client = mcp_client
 
     def is_enabled(self) -> bool:
         """Return True when tasks_management is enabled in settings.features."""
         return bool(self._settings.features.tasks_management)
+
+    def _ensure_enabled(self) -> None:
+        """Raise TasksFeatureDisabledError when tasks_management is False."""
+        if not self.is_enabled():
+            raise TasksFeatureDisabledError(
+                "Google Tasks feature ('tasks_management') is disabled in settings.yaml."
+            )
+
+    def _call_with_mcp(
+        self, mcp_fn: Callable[[WorkspaceMcpClient], _T], rest_fn: Callable[[], _T]
+    ) -> _T:
+        """Verify feature flag, then execute via tasksmcp with optional REST fallback."""
+        self._ensure_enabled()
+        if self._mcp_client is not None and self._mcp_client.is_enabled():
+            try:
+                return mcp_fn(self._mcp_client)
+            except WorkspaceMcpTransportError:
+                if not self._mcp_client.fallback_to_rest_on_error:
+                    raise
+        return rest_fn()
 
     def list_tasklists(self, max_results: int = 100) -> list[GoogleTaskListItem]:
         """List all Google Task lists accessible to the authenticated user.
@@ -62,18 +90,26 @@ class TasksService:
         Raises:
             TasksFeatureDisabledError: When tasks_management is False.
         """
-        client = self._require_enabled_client()
-        resp = client.tasklists().list(maxResults=max(1, int(max_results))).execute()
-        items = resp.get("items", []) if isinstance(resp, dict) else []
-        return [
-            GoogleTaskListItem(
-                tasklist_id=str(raw.get("id", "")),
-                title=str(raw.get("title", "")),
-                updated=str(raw.get("updated", "")),
-            )
-            for raw in items
-            if isinstance(raw, dict) and raw.get("id")
-        ]
+        limit = max(1, int(max_results))
+
+        def _rest() -> list[GoogleTaskListItem]:
+            """List Google Task lists via REST API."""
+            resp = self._require_enabled_client().tasklists().list(maxResults=limit).execute()
+            items = resp.get("items", []) if isinstance(resp, dict) else []
+            return [
+                GoogleTaskListItem(
+                    tasklist_id=str(raw.get("id", "")),
+                    title=str(raw.get("title", "")),
+                    updated=str(raw.get("updated", "")),
+                )
+                for raw in items
+                if isinstance(raw, dict) and raw.get("id")
+            ]
+
+        return self._call_with_mcp(
+            lambda mcp: mcp_adapters.list_tasklists(mcp, max_results=limit),
+            _rest,
+        )
 
     def list_tasks(
         self,
@@ -94,27 +130,38 @@ class TasksService:
         Raises:
             TasksFeatureDisabledError: When tasks_management is False.
         """
-        client = self._require_enabled_client()
         resolved_tl = tasklist_id or self._settings.default_tasklist_id
-        resp = (
-            client.tasks()
-            .list(
-                tasklist=resolved_tl,
-                showCompleted=bool(include_completed),
-                showHidden=bool(include_completed),
-                maxResults=max(1, int(max_results)),
+        limit = max(1, int(max_results))
+
+        def _rest() -> list[GoogleTaskItem]:
+            """List Google Tasks via REST API."""
+            resp = (
+                self._require_enabled_client()
+                .tasks()
+                .list(
+                    tasklist=resolved_tl,
+                    showCompleted=bool(include_completed),
+                    showHidden=bool(include_completed),
+                    maxResults=limit,
+                )
+                .execute()
             )
-            .execute()
+            raw_items = resp.get("items", []) if isinstance(resp, dict) else []
+            parsed = [
+                self._parse_task_item(raw, resolved_tl)
+                for raw in raw_items
+                if isinstance(raw, dict) and raw.get("id")
+            ]
+            if include_completed:
+                return parsed
+            return [it for it in parsed if it.status != "completed"]
+
+        return self._call_with_mcp(
+            lambda mcp: mcp_adapters.list_tasks(
+                mcp, resolved_tl, include_completed=include_completed, max_results=limit
+            ),
+            _rest,
         )
-        raw_items = resp.get("items", []) if isinstance(resp, dict) else []
-        parsed = [
-            self._parse_task_item(raw, resolved_tl)
-            for raw in raw_items
-            if isinstance(raw, dict) and raw.get("id")
-        ]
-        if not include_completed:
-            return [item for item in parsed if item.status != "completed"]
-        return parsed
 
     def create_task(
         self,
@@ -139,19 +186,32 @@ class TasksService:
         Raises:
             TasksFeatureDisabledError: When tasks_management is False.
         """
-        client = self._require_enabled_client()
         resolved_tl = tasklist_id or self._settings.default_tasklist_id
-        body: dict[str, str] = {"title": title}
-        if notes:
-            body["notes"] = notes
-        normalized_due = _normalize_due_rfc3339(due_iso)
-        if normalized_due:
-            body["due"] = normalized_due
-        kwargs: dict[str, Any] = {"tasklist": resolved_tl, "body": body}
+
+        def _rest() -> GoogleTaskItem:
+            """Create Google Task via REST API."""
+            client = self._require_enabled_client()
+            body: dict[str, str] = {"title": title}
+            if notes:
+                body["notes"] = notes
+            normalized_due = _normalize_due_rfc3339(due_iso)
+            if normalized_due:
+                body["due"] = normalized_due
+            kwargs: dict[str, Any] = {"tasklist": resolved_tl, "body": body}
+            if parent_id:
+                kwargs["parent"] = parent_id
+            created = client.tasks().insert(**kwargs).execute()
+            return self._parse_task_item(created if isinstance(created, dict) else {}, resolved_tl)
+
         if parent_id:
-            kwargs["parent"] = parent_id
-        created = client.tasks().insert(**kwargs).execute()
-        return self._parse_task_item(created if isinstance(created, dict) else {}, resolved_tl)
+            self._ensure_enabled()
+            return _rest()
+        return self._call_with_mcp(
+            lambda mcp: mcp_adapters.create_task(
+                mcp, title, notes=notes, due_iso=due_iso, tasklist_id=resolved_tl
+            ),
+            _rest,
+        )
 
     def complete_task(self, task_id: str, tasklist_id: str | None = None) -> GoogleTaskItem:
         """Mark an existing Google Task as completed.
@@ -166,14 +226,22 @@ class TasksService:
         Raises:
             TasksFeatureDisabledError: When tasks_management is False.
         """
-        client = self._require_enabled_client()
         resolved_tl = tasklist_id or self._settings.default_tasklist_id
-        patched = (
-            client.tasks()
-            .patch(tasklist=resolved_tl, task=task_id, body={"status": "completed"})
-            .execute()
+
+        def _rest() -> GoogleTaskItem:
+            """Complete Google Task via REST API."""
+            patched = (
+                self._require_enabled_client()
+                .tasks()
+                .patch(tasklist=resolved_tl, task=task_id, body={"status": "completed"})
+                .execute()
+            )
+            return self._parse_task_item(patched if isinstance(patched, dict) else {}, resolved_tl)
+
+        return self._call_with_mcp(
+            lambda mcp: mcp_adapters.complete_task(mcp, task_id, tasklist_id=resolved_tl),
+            _rest,
         )
-        return self._parse_task_item(patched if isinstance(patched, dict) else {}, resolved_tl)
 
     def update_task(
         self,
@@ -200,19 +268,34 @@ class TasksService:
         Raises:
             TasksFeatureDisabledError: When tasks_management is False.
         """
-        client = self._require_enabled_client()
         resolved_tl = tasklist_id or self._settings.default_tasklist_id
-        body: dict[str, str] = {}
-        if title is not None:
-            body["title"] = title
-        if notes is not None:
-            body["notes"] = notes
-        if due_iso is not None:
-            body["due"] = _normalize_due_rfc3339(due_iso)
-        if status is not None:
-            body["status"] = status
-        patched = client.tasks().patch(tasklist=resolved_tl, task=task_id, body=body).execute()
-        return self._parse_task_item(patched if isinstance(patched, dict) else {}, resolved_tl)
+
+        def _rest() -> GoogleTaskItem:
+            """Update Google Task via REST API."""
+            body: dict[str, str] = {}
+            if title is not None:
+                body["title"] = title
+            if notes is not None:
+                body["notes"] = notes
+            if due_iso is not None:
+                body["due"] = _normalize_due_rfc3339(due_iso)
+            if status is not None:
+                body["status"] = status
+            patched = (
+                self._require_enabled_client()
+                .tasks()
+                .patch(tasklist=resolved_tl, task=task_id, body=body)
+                .execute()
+            )
+            return self._parse_task_item(patched if isinstance(patched, dict) else {}, resolved_tl)
+
+        return self._call_with_mcp(
+            lambda mcp: mcp_adapters.update_task(
+                mcp, task_id, title=title, notes=notes, due_iso=due_iso,
+                status=status, tasklist_id=resolved_tl,
+            ),
+            _rest,
+        )
 
     def delete_task(self, task_id: str, tasklist_id: str | None = None) -> None:
         """Delete a Google Task permanently from its task list.
@@ -224,16 +307,18 @@ class TasksService:
         Raises:
             TasksFeatureDisabledError: When tasks_management is False.
         """
-        client = self._require_enabled_client()
         resolved_tl = tasklist_id or self._settings.default_tasklist_id
-        client.tasks().delete(tasklist=resolved_tl, task=task_id).execute()
+        self._call_with_mcp(
+            lambda mcp: mcp_adapters.delete_task(mcp, task_id, tasklist_id=resolved_tl),
+            lambda: self._require_enabled_client()
+            .tasks()
+            .delete(tasklist=resolved_tl, task=task_id)
+            .execute(),
+        )
 
     def _require_enabled_client(self) -> Any:
         """Verify tasks_management is enabled and return an initialized Tasks v1 client."""
-        if not self.is_enabled():
-            raise TasksFeatureDisabledError(
-                "Google Tasks feature ('tasks_management') is disabled in settings.yaml."
-            )
+        self._ensure_enabled()
         if self._tasks_client is None:
             self._tasks_client = self._oauth.build_api_client("tasks", "v1")
         return self._tasks_client

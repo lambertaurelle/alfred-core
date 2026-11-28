@@ -1,11 +1,16 @@
-"""Opt-in Google Workspace Suite connectors (Docs v1, Sheets v4, Slides v1, Forms v1)."""
+"""Opt-in Google Workspace Suite connectors (Docs, Sheets, Slides, Forms) + MCP v1."""
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 from alfred.domain.models import AlfredPaths, AlfredSettings
+from alfred.services import workspace_mcp_adapters as mcp_adapters
 from alfred.services.google_auth import GoogleOAuthService
+from alfred.services.workspace_mcp_client import WorkspaceMcpClient, WorkspaceMcpTransportError
+
+_T = TypeVar("_T")
 
 
 class WorkspaceSuiteDisabledError(RuntimeError):
@@ -24,6 +29,7 @@ class GoogleWorkspaceSuiteService:
         slides_client: Any | None = None,
         forms_client: Any | None = None,
         oauth_service: GoogleOAuthService | None = None,
+        mcp_client: WorkspaceMcpClient | None = None,
     ) -> None:
         """Initialize the opt-in Google Workspace Suite service.
 
@@ -35,6 +41,7 @@ class GoogleWorkspaceSuiteService:
             slides_client: Optional injected Google Slides v1 discovery resource.
             forms_client: Optional injected Google Forms v1 discovery resource.
             oauth_service: Optional shared GoogleOAuthService instance.
+            mcp_client: Optional WorkspaceMcpClient for docsmcp/sheetsmcp routing.
         """
         self._paths = paths
         self._settings = settings
@@ -43,10 +50,24 @@ class GoogleWorkspaceSuiteService:
         self._slides_client = slides_client
         self._forms_client = forms_client
         self._oauth = oauth_service or GoogleOAuthService(paths, settings)
+        self._mcp_client = mcp_client
 
     def is_enabled(self) -> bool:
         """Return True when google_docs_suite is enabled in settings.features."""
         return bool(self._settings.features.google_docs_suite)
+
+    def _call_with_mcp(
+        self, mcp_fn: Callable[[WorkspaceMcpClient], _T], rest_fn: Callable[[], _T]
+    ) -> _T:
+        """Verify suite flag, then execute via Workspace MCP with optional REST fallback."""
+        self._ensure_enabled()
+        if self._mcp_client is not None and self._mcp_client.is_enabled():
+            try:
+                return mcp_fn(self._mcp_client)
+            except WorkspaceMcpTransportError:
+                if not self._mcp_client.fallback_to_rest_on_error:
+                    raise
+        return rest_fn()
 
     def create_doc(self, title: str, initial_text: str = "") -> str:
         """Create a Google Doc and optionally insert initial plain text.
@@ -78,26 +99,29 @@ class GoogleWorkspaceSuiteService:
         Raises:
             WorkspaceSuiteDisabledError: When google_docs_suite is False.
         """
-        client = self._require_docs_client()
-        doc = client.documents().get(documentId=document_id).execute()
-        content = doc.get("body", {}).get("content", []) if isinstance(doc, dict) else []
-        end_index = 1
-        if isinstance(content, list) and content and isinstance(content[-1], dict):
-            end_index = int(content[-1].get("endIndex", 1))
-        insert_index = max(1, end_index - 1)
-        client.documents().batchUpdate(
-            documentId=document_id,
-            body={
-                "requests": [
-                    {
-                        "insertText": {
-                            "location": {"index": insert_index},
-                            "text": text,
-                        }
-                    }
-                ]
-            },
-        ).execute()
+
+        def _rest() -> None:
+            """Append text to Google Doc via REST API."""
+            client = self._require_docs_client()
+            doc = client.documents().get(documentId=document_id).execute()
+            content = doc.get("body", {}).get("content", []) if isinstance(doc, dict) else []
+            end_index = 1
+            if isinstance(content, list) and content and isinstance(content[-1], dict):
+                end_index = int(content[-1].get("endIndex", 1))
+            insert_index = max(1, end_index - 1)
+            client.documents().batchUpdate(
+                documentId=document_id,
+                body={
+                    "requests": [
+                        {"insertText": {"location": {"index": insert_index}, "text": text}}
+                    ]
+                },
+            ).execute()
+
+        self._call_with_mcp(
+            lambda mcp: mcp_adapters.append_doc_text(mcp, document_id, text),
+            _rest,
+        )
 
     def read_sheet_values(self, spreadsheet_id: str, range_a1: str) -> list[list[Any]]:
         """Read cell values from a Google Sheet A1 range.
@@ -112,15 +136,23 @@ class GoogleWorkspaceSuiteService:
         Raises:
             WorkspaceSuiteDisabledError: When google_docs_suite is False.
         """
-        client = self._require_sheets_client()
-        resp = (
-            client.spreadsheets()
-            .values()
-            .get(spreadsheetId=spreadsheet_id, range=range_a1)
-            .execute()
+
+        def _rest() -> list[list[Any]]:
+            """Read Google Sheet values via REST API."""
+            resp = (
+                self._require_sheets_client()
+                .spreadsheets()
+                .values()
+                .get(spreadsheetId=spreadsheet_id, range=range_a1)
+                .execute()
+            )
+            raw_values = resp.get("values", []) if isinstance(resp, dict) else []
+            return [list(row) for row in raw_values if isinstance(row, list)]
+
+        return self._call_with_mcp(
+            lambda mcp: mcp_adapters.read_sheet_values(mcp, spreadsheet_id, range_a1),
+            _rest,
         )
-        raw_values = resp.get("values", []) if isinstance(resp, dict) else []
-        return [list(row) for row in raw_values if isinstance(row, list)]
 
     def append_sheet_row(
         self,
@@ -143,19 +175,29 @@ class GoogleWorkspaceSuiteService:
         Raises:
             WorkspaceSuiteDisabledError: When google_docs_suite is False.
         """
-        client = self._require_sheets_client()
-        resp = (
-            client.spreadsheets()
-            .values()
-            .append(
-                spreadsheetId=spreadsheet_id,
-                range=range_a1,
-                valueInputOption=value_input_option,
-                body={"values": [list(row_values)]},
+
+        def _rest() -> dict[str, Any]:
+            """Append Google Sheet row via REST API."""
+            resp = (
+                self._require_sheets_client()
+                .spreadsheets()
+                .values()
+                .append(
+                    spreadsheetId=spreadsheet_id,
+                    range=range_a1,
+                    valueInputOption=value_input_option,
+                    body={"values": [list(row_values)]},
+                )
+                .execute()
             )
-            .execute()
+            return dict(resp) if isinstance(resp, dict) else {}
+
+        return self._call_with_mcp(
+            lambda mcp: mcp_adapters.append_sheet_row(
+                mcp, spreadsheet_id, range_a1, row_values, value_input_option=value_input_option
+            ),
+            _rest,
         )
-        return dict(resp) if isinstance(resp, dict) else {}
 
     def update_sheet_values(
         self,
@@ -178,19 +220,29 @@ class GoogleWorkspaceSuiteService:
         Raises:
             WorkspaceSuiteDisabledError: When google_docs_suite is False.
         """
-        client = self._require_sheets_client()
-        resp = (
-            client.spreadsheets()
-            .values()
-            .update(
-                spreadsheetId=spreadsheet_id,
-                range=range_a1,
-                valueInputOption=value_input_option,
-                body={"values": [list(row) for row in values]},
+
+        def _rest() -> dict[str, Any]:
+            """Update Google Sheet values via REST API."""
+            resp = (
+                self._require_sheets_client()
+                .spreadsheets()
+                .values()
+                .update(
+                    spreadsheetId=spreadsheet_id,
+                    range=range_a1,
+                    valueInputOption=value_input_option,
+                    body={"values": [list(row) for row in values]},
+                )
+                .execute()
             )
-            .execute()
+            return dict(resp) if isinstance(resp, dict) else {}
+
+        return self._call_with_mcp(
+            lambda mcp: mcp_adapters.update_sheet_values(
+                mcp, spreadsheet_id, range_a1, values, value_input_option=value_input_option
+            ),
+            _rest,
         )
-        return dict(resp) if isinstance(resp, dict) else {}
 
     def create_presentation(self, title: str) -> str:
         """Create a Google Slides presentation and return its presentationId.

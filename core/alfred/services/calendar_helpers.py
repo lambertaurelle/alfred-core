@@ -6,7 +6,11 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from alfred.domain.calendar_models import CalendarSlotProposal
+from alfred.domain.calendar_models import (
+    CalendarListEntry,
+    CalendarSlotProposal,
+    FreeBusyInterval,
+)
 from alfred.domain.models import CalendarEventItem
 
 HOLD_PREFIX_RE = re.compile(r"^\s*\[hold\]\s*:?\s*", re.IGNORECASE)
@@ -352,3 +356,130 @@ def format_unlimited_calendar_snapshot(
             f"- [RECURRING {rrule_txt}] {ev.start_iso} -> {ev.end_iso} : {tag}{ev.summary}"
         )
     return "\n".join(lines)
+
+
+def fetch_paginated_calendars(client: Any) -> list[CalendarListEntry]:
+    """Fetch all pages of calendarList.list from Google Calendar v3 REST client.
+
+    Args:
+        client: Google Calendar v3 API client resource.
+
+    Returns:
+        List of CalendarListEntry objects.
+    """
+    items: list[CalendarListEntry] = []
+    page_token: str | None = None
+    while True:
+        kw: dict[str, Any] = {"pageToken": page_token} if page_token else {}
+        listing = client.calendarList().list(**kw).execute()
+        for raw in listing.get("items", []):
+            items.append(
+                CalendarListEntry(
+                    calendar_id=str(raw.get("id", "")),
+                    summary=str(raw.get("summary", "")),
+                    primary=bool(raw.get("primary", False)),
+                    access_role=str(raw.get("accessRole", "")),
+                    time_zone=str(raw.get("timeZone", "")),
+                )
+            )
+        page_token = listing.get("nextPageToken")
+        if not page_token:
+            break
+    return items
+
+
+def query_freebusy_intervals(
+    client: Any, targets: list[str], time_min_iso: str, time_max_iso: str
+) -> list[FreeBusyInterval]:
+    """Query Google Calendar FreeBusy API and return sorted FreeBusyInterval records.
+
+    Args:
+        client: Google Calendar v3 API client resource.
+        targets: Resolved Google Calendar IDs to query.
+        time_min_iso: Inclusive lower bound ISO-8601 timestamp.
+        time_max_iso: Inclusive upper bound ISO-8601 timestamp.
+
+    Returns:
+        Chronologically sorted FreeBusyInterval list.
+    """
+    body = {"timeMin": time_min_iso, "timeMax": time_max_iso, "items": [{"id": c} for c in targets]}
+    resp = client.freebusy().query(body=body).execute()
+    cal_map = resp.get("calendars", {}) if isinstance(resp, dict) else {}
+    intervals = [
+        FreeBusyInterval(calendar_id=cid, start_iso=str(it["start"]), end_iso=str(it["end"]))
+        for cid in targets
+        for it in (cal_map.get(cid, {}).get("busy", []) if isinstance(cal_map, dict) else [])
+        if isinstance(it, dict) and it.get("start") and it.get("end")
+    ]
+    return sorted(intervals, key=lambda iv: (iv.start_iso, iv.end_iso))
+
+
+def build_event_patch_body(
+    timezone: str,
+    *,
+    summary: str | None = None,
+    start_iso: str | None = None,
+    end_iso: str | None = None,
+    description: str | None = None,
+    location: str | None = None,
+    recurrence: list[str] | None = None,
+    guests: list[str] | None = None,
+) -> dict[str, Any]:
+    """Construct a Google Calendar events.patch payload dictionary.
+
+    Args:
+        timezone: IANA timezone name.
+        summary: Optional updated title.
+        start_iso: Optional updated start ISO string.
+        end_iso: Optional updated end ISO string.
+        description: Optional updated description.
+        location: Optional updated location.
+        recurrence: Optional replacement RRULE list.
+        guests: Optional pre-sanitized guest email list.
+
+    Returns:
+        Patch request body dictionary.
+    """
+    patch_body: dict[str, Any] = {}
+    if start_iso is not None and end_iso is not None:
+        patch_body.update(build_time_bounds(start_iso, end_iso, timezone))
+    for field_name, val in (
+        ("summary", summary),
+        ("description", description),
+        ("location", location),
+    ):
+        if val is not None:
+            patch_body[field_name] = val
+    if recurrence is not None:
+        patch_body["recurrence"] = list(recurrence)
+    if guests is not None:
+        patch_body["attendees"] = [{"email": addr} for addr in guests]
+    return patch_body
+
+
+def build_insert_event_body(
+    event: CalendarEventItem,
+    timezone: str,
+    guests: list[str],
+) -> dict[str, Any]:
+    """Construct a Google Calendar events.insert payload dictionary.
+
+    Args:
+        event: CalendarEventItem specification to insert.
+        timezone: IANA timezone name.
+        guests: Pre-sanitized external attendee email addresses.
+
+    Returns:
+        Insert request body dictionary.
+    """
+    body = build_time_bounds(event.start_iso, event.end_iso, timezone)
+    body["summary"] = event.summary
+    body["description"] = event.description
+    if event.location:
+        body["location"] = event.location
+    if event.recurrence:
+        body["recurrence"] = list(event.recurrence)
+    if guests:
+        body["attendees"] = [{"email": addr} for addr in guests]
+    return body
+

@@ -11,6 +11,7 @@ from alfred.controllers.calendar_cli import print_skipped_disabled
 from alfred.domain.feature_models import FeatureFlagsConfig, IdentityConfig, McpServerConfig
 from alfred.domain.models import AlfredSettings
 from alfred.domain.security_models import DelegationMode, SignaturePlacementRect
+from alfred.domain.workspace_mcp_models import WorkspaceMcpMode
 from alfred.services.agy_daemon_sync import DaemonSyncStatus
 from alfred.services.agy_session_manager import AgySessionManager
 from alfred.services.delegation_service import DelegationService
@@ -82,6 +83,11 @@ def _register_apply_onboarding_parser(sub: Any) -> None:
     p_app.add_argument("--mcp-host", default=None)
     p_app.add_argument("--mcp-port", type=int, default=None)
     p_app.add_argument("--mcp-public-url", default=None)
+    p_app.add_argument(
+        "--workspace-mcp-mode",
+        choices=["auto", "mcp_preferred", "rest_only"],
+        default=None,
+    )
 
 
 def _register_signature_and_mcp_parsers(sub: Any) -> None:
@@ -245,10 +251,18 @@ def _exec_apply_onboarding(
     updated_features = FeatureFlagsConfig.from_dict(feat_data)
     updated_identity = _merge_identity_config(settings.identity, args)
     updated_mcp = _merge_mcp_config(settings.mcp, args)
+    updated_ws_mcp = (
+        settings.workspace_mcp.model_copy(
+            update={"mode": WorkspaceMcpMode(str(args.workspace_mcp_mode))}
+        )
+        if args.workspace_mcp_mode is not None
+        else settings.workspace_mcp
+    )
     written_path = onboarding_service.apply_onboarding_settings(
         features=updated_features,
         identity=updated_identity,
         mcp=updated_mcp,
+        workspace_mcp=updated_ws_mcp,
     )
     return {
         "settings_path": str(written_path),
@@ -256,6 +270,7 @@ def _exec_apply_onboarding(
         "oauth_scopes": updated_features.compute_oauth_scopes(),
         "identity": updated_identity.model_dump(mode="json"),
         "mcp": updated_mcp.model_dump(mode="json"),
+        "workspace_mcp": updated_ws_mcp.model_dump(mode="json"),
         "status": "APPLIED",
     }
 

@@ -223,7 +223,7 @@ def _attach_agy_spy(
 def test_routine_vs_escalated_action_required_live_session_routing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify routine USER_ACTION_REQUIRED uses Neon (180s) while complex uses Carbon (600s)."""
+    """Verify routine USER_ACTION_REQUIRED uses Hydrogen (180s) while complex uses Carbon (600s)."""
     triage, agy, _ = _wire_triage_stack(tmp_path, InboxFilterConfig(), spawn_live_agy=True)
     captured = _attach_agy_spy(agy, monkeypatch)
 
@@ -240,8 +240,8 @@ def test_routine_vs_escalated_action_required_live_session_routing(
     assert dec_routine.output_type == InboxOutputType.USER_ACTION_REQUIRED
     assert dec_routine.needs_orchestrator_study is False
     cmd_r, _, timeout_r = captured[-1]
-    assert cmd_r[cmd_r.index("--model") + 1] == "gemini-pro-orchestrator-neon"
-    assert "--effort" not in cmd_r and timeout_r == 180
+    assert cmd_r[cmd_r.index("--model") + 1] == "gemini-4-hydrogen-high"
+    assert cmd_r[cmd_r.index("--effort") + 1] == "high" and timeout_r == 180
 
     complex_action = EmailMessage(
         message_id="m_complex_act",

@@ -113,6 +113,23 @@ def _strip_hidden_blocks(html_text: str) -> str:
     return out
 
 
+def extract_visible_html_text(raw_html: str) -> str:
+    """Remove HTML comments, scripts, and hidden CSS nodes, returning visible plain text.
+
+    Args:
+        raw_html: Raw HTML markup string.
+
+    Returns:
+        Visible plain text with hidden CSS elements and comments stripped.
+    """
+    without_comments = HTML_COMMENT_RE.sub(" ", raw_html)
+    without_scripts = SCRIPT_STYLE_RE.sub(" ", without_comments)
+    visible_html = _strip_hidden_blocks(without_scripts)
+    spaced = BLOCK_BREAK_RE.sub("\n", visible_html)
+    stripped = ANY_TAG_RE.sub(" ", spaced)
+    return html.unescape(stripped).strip()
+
+
 class EmailSanitizer:
     """Strip hidden HTML/CSS/Unicode smuggling vectors and flag prompt-injection patterns."""
 
@@ -165,12 +182,7 @@ class EmailSanitizer:
 
     def _visible_text_from_html(self, raw_html: str) -> str:
         """Remove comments, scripts, and hidden CSS nodes before extracting plain text."""
-        without_comments = HTML_COMMENT_RE.sub(" ", raw_html)
-        without_scripts = SCRIPT_STYLE_RE.sub(" ", without_comments)
-        visible_html = _strip_hidden_blocks(without_scripts)
-        spaced = BLOCK_BREAK_RE.sub("\n", visible_html)
-        stripped = ANY_TAG_RE.sub(" ", spaced)
-        return html.unescape(stripped).strip()
+        return extract_visible_html_text(raw_html)
 
 
 def wrap_untrusted_email_block(

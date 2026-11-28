@@ -29,12 +29,13 @@ from alfred.domain.feature_models import (
     SecurityConfig,
 )
 from alfred.domain.routine_models import RoutinesConfig, WorkspaceProjectStatus
+from alfred.domain.workspace_mcp_models import WorkspaceMcpConfig
 
 __all__ = [
     "AttachmentFilingTarget", "CalendarConfig", "EvolutionProposalRecord",
     "EvolutionProposalsLedger", "FeatureFlagsConfig", "HoldAllowlistState", "IdentityConfig",
     "InboxFilterConfig", "McpServerConfig", "ModelRoutingConfig", "PullRequestArtifact",
-    "RoutinesConfig", "SecurityConfig", "WorkspaceProjectStatus",
+    "RoutinesConfig", "SecurityConfig", "WorkspaceMcpConfig", "WorkspaceProjectStatus",
 ]
 
 
@@ -218,6 +219,7 @@ class AlfredSettings(BaseModel):
     inbox_filters: InboxFilterConfig = Field(default_factory=InboxFilterConfig)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
     mcp: McpServerConfig = Field(default_factory=McpServerConfig)
+    workspace_mcp: WorkspaceMcpConfig = Field(default_factory=WorkspaceMcpConfig)
     routines: RoutinesConfig = Field(default_factory=RoutinesConfig)
     calendar: CalendarConfig = Field(default_factory=CalendarConfig)
     drive_watcher: DriveWatcherConfig = Field(default_factory=DriveWatcherConfig)
@@ -263,18 +265,13 @@ class AlfredSettings(BaseModel):
     def _from_raw_dict(cls, raw: dict[str, object]) -> AlfredSettings:
         """Build AlfredSettings from a parsed YAML dictionary."""
         g_dict, a_dict = _subdict(raw, "google"), _subdict(raw, "antigravity")
-        i_dict, k_dict, e_dict = (
-            _subdict(raw, "inbox"),
-            _subdict(raw, "knowledge"),
-            _subdict(raw, "evolve"),
-        )
+        i_dict, k_dict = _subdict(raw, "inbox"), _subdict(raw, "knowledge")
+        e_dict = _subdict(raw, "evolve")
         features = FeatureFlagsConfig.from_dict(raw.get("features"))
-        scopes = features.compute_oauth_scopes()
         raw_ws = a_dict.get("workspaces")
         ws_map = (
             {**DEFAULT_WORKSPACES, **{str(k): str(v) for k, v in raw_ws.items()}}
-            if isinstance(raw_ws, dict)
-            else dict(DEFAULT_WORKSPACES)
+            if isinstance(raw_ws, dict) else dict(DEFAULT_WORKSPACES)
         )
         ext_cfg = {
             str(k): dict(v) for k, v in _subdict(raw, "extensions").items() if isinstance(v, dict)
@@ -288,7 +285,7 @@ class AlfredSettings(BaseModel):
             ),
             primary_calendar_id=str(g_dict.get("primary_calendar_id", "primary")),
             default_tasklist_id=str(g_dict.get("default_tasklist_id", "@default")),
-            oauth_scopes=scopes,
+            oauth_scopes=features.compute_oauth_scopes(),
             agy_binary=str(a_dict.get("binary_path", "agy")),
             agy_remote_control_service=str(
                 a_dict.get("remote_control_service", "antigravity-cli-daemon.service")
@@ -307,6 +304,7 @@ class AlfredSettings(BaseModel):
             inbox_filters=InboxFilterConfig.from_dict(i_dict),
             security=SecurityConfig.from_dict(raw.get("security")),
             mcp=McpServerConfig.from_dict(raw.get("mcp")),
+            workspace_mcp=WorkspaceMcpConfig.from_dict(raw.get("workspace_mcp")),
             routines=RoutinesConfig.from_dict(raw.get("routines")),
             calendar=CalendarConfig.from_dict(raw.get("calendar")),
             drive_watcher=DriveWatcherConfig.from_dict(raw.get("drive_watcher")),

@@ -1,4 +1,4 @@
-"""Google People API v1 connector for Family Office contact lookup and post-Gate creation."""
+"""Google People API v1 + MCP connector for contact lookup and post-Gate creation."""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ from typing import Any
 
 from alfred.domain.models import AlfredPaths, AlfredSettings
 from alfred.domain.tasks_models import ContactSummary
+from alfred.services import workspace_mcp_adapters as mcp_adapters
 from alfred.services.google_auth import GoogleOAuthService
+from alfred.services.workspace_mcp_client import WorkspaceMcpClient, WorkspaceMcpTransportError
 
 PERSON_FIELDS = "names,emailAddresses,phoneNumbers,organizations"
 OTHER_CONTACT_FIELDS = "names,emailAddresses,phoneNumbers"
@@ -26,6 +28,7 @@ class ContactsService:
         settings: AlfredSettings,
         people_client: Any | None = None,
         oauth_service: GoogleOAuthService | None = None,
+        mcp_client: WorkspaceMcpClient | None = None,
     ) -> None:
         """Initialize the Google Contacts service.
 
@@ -34,15 +37,46 @@ class ContactsService:
             settings: Runtime structural settings including features.contacts_lookup.
             people_client: Optional injected Google People v1 discovery resource.
             oauth_service: Optional shared GoogleOAuthService instance.
+            mcp_client: Optional WorkspaceMcpClient for official people MCP routing.
         """
         self._paths = paths
         self._settings = settings
         self._people_client = people_client
         self._oauth = oauth_service or GoogleOAuthService(paths, settings)
+        self._mcp_client = mcp_client
 
     def is_enabled(self) -> bool:
         """Return True when contacts_lookup is enabled in settings.features."""
         return bool(self._settings.features.contacts_lookup)
+
+    def _ensure_enabled(self) -> None:
+        """Raise ContactsFeatureDisabledError when contacts_lookup is False."""
+        if not self.is_enabled():
+            raise ContactsFeatureDisabledError(
+                "Google Contacts feature ('contacts_lookup') is disabled in settings.yaml."
+            )
+
+    def _search_primary_contacts(self, query: str, limit: int) -> list[ContactSummary]:
+        """Search personal Contacts via People MCP when active, with optional REST fallback."""
+        if self._mcp_client is not None and self._mcp_client.is_enabled():
+            try:
+                return mcp_adapters.search_contacts(self._mcp_client, query, page_size=limit)
+            except WorkspaceMcpTransportError:
+                if not self._mcp_client.fallback_to_rest_on_error:
+                    raise
+
+        client = self._require_enabled_client()
+        resp = (
+            client.people()
+            .searchContacts(query=query, pageSize=limit, readMask=PERSON_FIELDS)
+            .execute()
+        )
+        hits: list[ContactSummary] = []
+        for item in (resp.get("results", []) if isinstance(resp, dict) else []):
+            person = item.get("person", item) if isinstance(item, dict) else None
+            if isinstance(person, dict):
+                hits.append(self._parse_person(person))
+        return hits
 
     def search_contacts(
         self,
@@ -63,26 +97,19 @@ class ContactsService:
         Raises:
             ContactsFeatureDisabledError: When contacts_lookup is False.
         """
-        client = self._require_enabled_client()
+        self._ensure_enabled()
         limit = max(1, min(30, int(page_size)))
         seen: set[str] = set()
         results: list[ContactSummary] = []
 
-        resp = (
-            client.people()
-            .searchContacts(query=query, pageSize=limit, readMask=PERSON_FIELDS)
-            .execute()
-        )
-        for item in (resp.get("results", []) if isinstance(resp, dict) else []):
-            person = item.get("person", item) if isinstance(item, dict) else None
-            if isinstance(person, dict):
-                parsed = self._parse_person(person)
-                if parsed.resource_name and parsed.resource_name not in seen:
-                    seen.add(parsed.resource_name)
-                    results.append(parsed)
+        for parsed in self._search_primary_contacts(query, limit):
+            if parsed.resource_name and parsed.resource_name not in seen:
+                seen.add(parsed.resource_name)
+                results.append(parsed)
 
         if include_other_contacts:
             with contextlib.suppress(Exception):
+                client = self._require_enabled_client()
                 other_resp = (
                     client.otherContacts()
                     .search(query=query, pageSize=limit, readMask=OTHER_CONTACT_FIELDS)
@@ -162,10 +189,7 @@ class ContactsService:
 
     def _require_enabled_client(self) -> Any:
         """Verify contacts_lookup is enabled and return an initialized People v1 client."""
-        if not self.is_enabled():
-            raise ContactsFeatureDisabledError(
-                "Google Contacts feature ('contacts_lookup') is disabled in settings.yaml."
-            )
+        self._ensure_enabled()
         if self._people_client is None:
             self._people_client = self._oauth.build_api_client("people", "v1")
         return self._people_client
@@ -190,8 +214,7 @@ class ContactsService:
             first = names[0]
             display_name = str(first.get("displayName", "")).strip()
             if not display_name:
-                combined = f"{first.get('givenName', '')} {first.get('familyName', '')}".strip()
-                display_name = combined
+                display_name = f"{first.get('givenName', '')} {first.get('familyName', '')}".strip()
         if not display_name:
             display_name = emails[0] if emails else resource_name
 
