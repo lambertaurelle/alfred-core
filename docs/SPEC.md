@@ -30,7 +30,8 @@ domain  <--  repositories  <--  services  <--  controllers  <--  main.py
 - **`PreToolUse` Hook (`.agents/hooks.json` -> `security_pre_tool_hook.py`)**: blocks direct read/write access to `signature_vault/`, `client_secret*.json`, `token.json`, `mcp_oauth.json`, `oauth_pending.json`, and `leak_terms.txt`; enforces explicit confirmation (`force_ask`) on `apply-signature`; restricts `alfred-inbox` and `alfred-drive` from out-of-scope execution.
 - **Out-of-Band Handwritten Signature**: `prepare-signature` generates an unstamped preview PDF only, and `apply-signature` requires fresh explicit human consent (`USER_EXPLICIT`). Vault stamps (`signature.{pdf,png}` / `signature_stamp.{pdf,png}`) support both single-page PDF and native transparent PNG (`Image XObject` + `/SMask`, optional near-white background knockout via `security.signature_png_white_threshold`, and fail-closed bounded decoding).
 - **Inbox Firewall, Priority Allowlists & `sendAs` Identity**: priority sender/domain allowlists (`allowlist_senders`, `allowlist_domains`, strictly overridden by `denylist_*`), layout-preserving PDF extraction, HTML/Unicode sanitization (`EmailSanitizer`), random-nonce spotlighting, owner SPF/DKIM verification for `alfred-evolve`, and automatic exclusion of owner personal addresses (`never_invite_emails`) and automated/bulk senders from Google Calendar invites.
-- **Model Routing (`Carbon` vs `Neon`)**: Brain workspaces (`alfred-onboard`, `alfred-life`, `alfred-evolve`, plus `force_orchestrator` escalations) route to `gemini-pro-orchestrator` (`Orchestrator (Carbon)`), while Muscle workspaces (`alfred-inbox`, `alfred-calendar`, `alfred-tasks`, `alfred-drive`) and `[SILENT]` traces route to `gemini-pro-orchestrator-neon` (`Orchestrator (Neon)`) without `--effort`.
+- **Model Routing (`Carbon` vs `Hydrogen (High)`)**: Brain workspaces (`alfred-onboard`, `alfred-life`, `alfred-evolve`, plus `force_orchestrator` escalations) route to `gemini-pro-orchestrator` (`Orchestrator (Carbon)`) without `--effort`, while Muscle workspaces (`alfred-inbox`, `alfred-calendar`, `alfred-tasks`, `alfred-drive`) and `[SILENT]` traces route to `gemini-4-hydrogen-high` (`Gemini 4 Hydrogen (High)`) with `--effort high`.
+- **Google Workspace MCP v1 Transport (`workspace_mcp`)**: hybrid Streamable HTTP JSON-RPC 2.0 routing (`auto` | `mcp_preferred` | `rest_only`) to official `*.googleapis.com/mcp/v1` endpoints (`*mcp.googleapis.com` APIs on Google Workspace Standard free tier) with optional dedicated AI-agent OAuth credentials (`alfred auth-google --agent`, `alfred bootstrap-gcp --agent-oauth`) and deterministic REST preservation for 0-token background sync (`history.list`, `changes.list`), raw MIME `sendAs`, Drive shortcuts, Calendar `[HOLD]` `extendedProperties`, and Google Forms.
 - **GCP Bootstrap & OAuth 2.1 MCP Bridge**: `alfred bootstrap-gcp` automates multi-architecture `gcloud` setup, `--no-launch-browser` login, project creation, minimal API enablement per `features.*`, and `0600` Desktop OAuth ingestion. The MCP server exposes `/.well-known/*`, `/oauth/{register,authorize,token}` (PKCE `S256`), and `/mcp`.
 
 ---
@@ -87,6 +88,7 @@ domain  <--  repositories  <--  services  <--  controllers  <--  main.py
 | `domain` | `core/alfred/domain/routine_models.py` | Domain models for Alfred periodic routines, systemd timers, and workspace status. |
 | `domain` | `core/alfred/domain/security_models.py` | Domain models for signature human consent, email sanitization, and specialist delegation. |
 | `domain` | `core/alfred/domain/tasks_models.py` | Domain models for Google Tasks (alfred-tasks) and Google People Contacts. |
+| `domain` | `core/alfred/domain/workspace_mcp_models.py` | Domain models and strict URL validation for Google Workspace MCP v1 integration. |
 | `repositories` | `core/alfred/repositories/json_repository.py` | Atomic POSIX JSON and JSONL persistence repositories using .lock + os.replace. |
 | `repositories` | `core/alfred/repositories/state_store.py` | Typed facade over all local atomic state and cache repositories. |
 | `services` | `core/alfred/services/agy_archive_store.py` | Native Antigravity .pbtxt annotation writer, SQLite summary sync, and archive store. |
@@ -95,14 +97,15 @@ domain  <--  repositories  <--  services  <--  controllers  <--  main.py
 | `services` | `core/alfred/services/agy_triage_parser.py` | Pure cognitive triage JSON schema, nonce-spotlighted prompt builder, and CLI JSON parsers. |
 | `services` | `core/alfred/services/attachment_extractor.py` | In-memory Gmail MIME traversal, filename sanitization, and secure attachment text extraction. |
 | `services` | `core/alfred/services/calendar_helpers.py` | Pure helper functions for Google Calendar payload building, [HOLD] parsing, and matching. |
-| `services` | `core/alfred/services/calendar_service.py` | Google Calendar API v3 generic multi-calendar service, [HOLD] lifecycle, and FreeBusy. |
-| `services` | `core/alfred/services/contacts_service.py` | Google People API v1 connector for Family Office contact lookup and post-Gate creation. |
+| `services` | `core/alfred/services/calendar_service.py` | Google Calendar API v3 + calendarmcp service, [HOLD] lifecycle, and FreeBusy. |
+| `services` | `core/alfred/services/contacts_service.py` | Google People API v1 + MCP connector for contact lookup and post-Gate creation. |
 | `services` | `core/alfred/services/core_spec_ast.py` | Pure-AST extraction helpers for living specification generation and leak checks. |
 | `services` | `core/alfred/services/core_spec_service.py` | AST-driven living specification generator and zero-leak validator for docs/SPEC.md. |
 | `services` | `core/alfred/services/delegation_service.py` | Cross-project specialist delegation service with model routing and inbox-to-evolve firewall. |
+| `services` | `core/alfred/services/drive_extract_helpers.py` | Pure Google Drive metadata normalization, delta merging, and text extraction helpers. |
 | `services` | `core/alfred/services/drive_governance_service.py` | Non-destructive Google Drive governance service with protected ID and anti-loop guards. |
 | `services` | `core/alfred/services/drive_security_sanitizer.py` | Anti-prompt-injection sanitizer, nonce spotlighting, and silent op validator for Drive. |
-| `services` | `core/alfred/services/drive_service.py` | Google Drive v3 connector, First-Run exhaustive scaffolder (init-drive), and 0-OCR reader. |
+| `services` | `core/alfred/services/drive_service.py` | Google Drive v3 + drivemcp connector, First-Run scaffolder (init-drive), & 0-OCR reader. |
 | `services` | `core/alfred/services/drive_speed1_filter.py` | Speed-1 zero-token Google Drive delta index updater and eligibility filter. |
 | `services` | `core/alfred/services/drive_watcher_helpers.py` | Cognitive prompt/schema helpers and Markdown plan/trace renderers for DriveWatcherService. |
 | `services` | `core/alfred/services/drive_watcher_service.py` | 2-speed Google Drive watcher service with 0-token pre-filters, coalescing, and anti-loop. |
@@ -117,9 +120,10 @@ domain  <--  repositories  <--  services  <--  controllers  <--  main.py
 | `services` | `core/alfred/services/gcp_sdk_helpers.py` | Pure validation and archive extraction helpers for Google Cloud SDK bootstrap. |
 | `services` | `core/alfred/services/gh_pr_publisher.py` | GitHub Pull Request publisher with automatic fork fallback on origin push 403. |
 | `services` | `core/alfred/services/gmail_drive_bridge_service.py` | Service bridge connecting Gmail MIME attachments, EmailSanitizer, and Google Drive. |
-| `services` | `core/alfred/services/gmail_service.py` | Gmail API v1 connector for incremental history polling, drafts, and STARRED labels. |
+| `services` | `core/alfred/services/gmail_mime_helpers.py` | Pure MIME parsing, base64url decoding, and RFC 2822 encoding helpers for Gmail. |
+| `services` | `core/alfred/services/gmail_service.py` | Gmail API v1 + Workspace MCP connector for history polling, drafts, and labels. |
 | `services` | `core/alfred/services/google_auth.py` | Google Workspace OAuth2 credential loader, auto-refresher, and interactive bootstrap. |
-| `services` | `core/alfred/services/google_workspace_suite.py` | Opt-in Google Workspace Suite connectors (Docs v1, Sheets v4, Slides v1, Forms v1). |
+| `services` | `core/alfred/services/google_workspace_suite.py` | Opt-in Google Workspace Suite connectors (Docs, Sheets, Slides, Forms) + MCP v1. |
 | `services` | `core/alfred/services/inbox_booking_detector.py` | Generic FR/EN dated booking confirmation and automated correspondent detectors. |
 | `services` | `core/alfred/services/inbox_calendar_bridge.py` | Bridge between alfred-inbox email triage, 2-speed Gate plans, and alfred-calendar. |
 | `services` | `core/alfred/services/inbox_eligibility.py` | Deterministic 0-token pre-filtering and thread coalescence for alfred-inbox. |
@@ -136,7 +140,11 @@ domain  <--  repositories  <--  services  <--  controllers  <--  main.py
 | `services` | `core/alfred/services/signature_vault_service.py` | Handwritten signature vault with SHA-256 pinning, one-shot tickets, and human consent. |
 | `services` | `core/alfred/services/specialist_trace_service.py` | Cross-workspace specialist trace surfacing, sandbox guard, and deduplication. |
 | `services` | `core/alfred/services/systemd_unit_renderer.py` | Render systemd --user service/timer units and compute stale unit pruning targets. |
-| `services` | `core/alfred/services/tasks_service.py` | Google Tasks v1 connector supporting tasklists, subtasks, due dates, and feature flags. |
+| `services` | `core/alfred/services/tasks_service.py` | Google Tasks v1 + tasksmcp connector supporting tasklists, subtasks, and due dates. |
+| `services` | `core/alfred/services/workspace_mcp_adapters.py` | Unified re-export facade for Google Workspace MCP v1 surface adapters. |
+| `services` | `core/alfred/services/workspace_mcp_client.py` | Streamable HTTP JSON-RPC 2.0 client for official Google Workspace MCP v1 endpoints. |
+| `services` | `core/alfred/services/workspace_mcp_mail_drive_adapters.py` | Typed Gmail and Google Drive adapters for official Google Workspace MCP v1 tools. |
+| `services` | `core/alfred/services/workspace_mcp_suite_adapters.py` | Typed Calendar, Tasks, Contacts, Docs, & Sheets adapters for Google Workspace MCP v1. |
 | `services` | `core/alfred/services/workspace_service.py` | Provision and verify the 7 distinct Antigravity specialist projects for Alfred V8.0. |
 | `controllers` | `core/alfred/controllers/app_factory.py` | Dependency injection factory wiring Alfred V8.0 repositories, services, and CLI controller. |
 | `controllers` | `core/alfred/controllers/attachment_cli.py` | CLI subcommand registration and handlers for Gmail MIME attachments and Drive transfer. |
@@ -154,12 +162,12 @@ domain  <--  repositories  <--  services  <--  controllers  <--  main.py
 | Command | Options | Source |
 | :--- | :--- | :--- |
 | `append-sheet` | `--spreadsheet-id`, `--range`, `--value`, `--archive-trace`, `--no-archive-trace` | `core/alfred/controllers/tasks_cli.py` |
-| `apply-onboarding` | `--enable-all`, `--enable`, `--disable`, `--default-send-as`, `--send-as-name`, `--calendar-organizer`, `--never-invite`, `--mcp-host`, `--mcp-port`, `--mcp-public-url` | `core/alfred/controllers/onboarding_cli.py` |
+| `apply-onboarding` | `--enable-all`, `--enable`, `--disable`, `--default-send-as`, `--send-as-name`, `--calendar-organizer`, `--never-invite`, `--mcp-host`, `--mcp-port`, `--mcp-public-url`, `--workspace-mcp-mode` | `core/alfred/controllers/onboarding_cli.py` |
 | `apply-signature` | `--request-id`, `--workspace`, `--transcript` | `core/alfred/controllers/onboarding_cli.py` |
 | `archive-email` | `--thread-id`, `--message-id`, `--unstar`, `--keep-unread` | `core/alfred/controllers/routine_cli.py` |
-| `auth-google` | `--port`, `--no-browser`, `--print-url`, `--redirect-url` | `core/alfred/controllers/cli_controller.py` |
+| `auth-google` | `--port`, `--no-browser`, `--print-url`, `--redirect-url`, `--agent` | `core/alfred/controllers/cli_controller.py` |
 | `backfill-inbox-archives` | — | `core/alfred/controllers/routine_cli.py` |
-| `bootstrap-gcp` | `--project-id`, `--project-name`, `--non-interactive`, `--no-install-gcloud`, `--skip-oauth-token`, `--finish-setup`, `--open-browser` | `core/alfred/controllers/gcp_cli.py` |
+| `bootstrap-gcp` | `--project-id`, `--project-name`, `--non-interactive`, `--no-install-gcloud`, `--skip-oauth-token`, `--finish-setup`, `--open-browser`, `--agent-oauth` | `core/alfred/controllers/gcp_cli.py` |
 | `complete-task` | `--task-id`, `--tasklist`, `--archive-trace`, `--no-archive-trace` | `core/alfred/controllers/tasks_cli.py` |
 | `confirm-event` | `--calendar`, `--summary`, `--from`, `--to`, `--attendee`, `--send-invites`, `--no-send-invites`, `--hold-event-id`, `--thread-id`, `--no-release-holds`, `--location`, `--description`, `--archive-trace`, `--no-archive-trace`, `--keep-in-inbox` | `core/alfred/controllers/calendar_cli.py` |
 | `create-contact` | `--given-name`, `--family-name`, `--email`, `--phone`, `--organization`, `--archive-trace`, `--no-archive-trace` | `core/alfred/controllers/tasks_cli.py` |

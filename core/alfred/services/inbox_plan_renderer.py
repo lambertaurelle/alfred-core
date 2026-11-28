@@ -35,10 +35,10 @@ def _security_and_orchestrator_banners(
         else ""
     )
     orch = (
-        "\n## 2-Speed Pipeline (`Orchestrator Carbon` -> `Orchestrator (Neon)`)\n"
+        "\n## 2-Speed Pipeline (`Orchestrator Carbon` -> `Gemini 4 Hydrogen (High)`)\n"
         "- After **`Proceed`**, invoke `study-orchestrator` (`Orchestrator Carbon`) "
         "for deep multi-source research (Drive Tier-3 / history), then apply "
-        "approved actions with `plan-executor` (`Orchestrator (Neon)`).\n"
+        "approved actions with `plan-executor` (`Gemini 4 Hydrogen (High)`).\n"
         if needs_orchestrator_study
         else ""
     )

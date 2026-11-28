@@ -28,9 +28,12 @@ class GcpBootstrapReport(BaseModel):
     project_id: str = ""
     project_created: bool = False
     apis_enabled: list[str] = Field(default_factory=list)
+    mcp_apis_enabled: list[str] = Field(default_factory=list)
     oauth_client_configured: bool = False
+    agent_oauth_client_configured: bool = False
     client_secrets_present: bool = Field(default=False, exclude=True)
     token_present: bool = False
+    agent_token_present: bool = False
     workspaces_initialized: bool = False
     routines_installed: bool = False
     audience_url: str = ""

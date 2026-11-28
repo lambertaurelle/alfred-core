@@ -20,7 +20,9 @@ from alfred.domain.models import (
     utc_now_iso,
 )
 from alfred.repositories.state_store import StateStore
+from alfred.services import workspace_mcp_adapters as mcp_adapters
 from alfred.services.drive_service import FOLDER_MIME, DriveService
+from alfred.services.workspace_mcp_client import WorkspaceMcpClient, WorkspaceMcpTransportError
 
 SHORTCUT_MIME = "application/vnd.google-apps.shortcut"
 MUTATION_FIELDS = "id,name,mimeType,parents,modifiedTime,md5Checksum,headRevisionId,trashed"
@@ -42,6 +44,7 @@ class DriveGovernanceService:
         settings: AlfredSettings,
         state_store: StateStore,
         drive_service: DriveService,
+        mcp_client: WorkspaceMcpClient | None = None,
     ) -> None:
         """Initialize the non-destructive Google Drive governance service.
 
@@ -49,10 +52,12 @@ class DriveGovernanceService:
             settings: Runtime structural settings including security.protected_signature_drive_ids.
             state_store: Atomic local state store for index, watcher ledger, and audit JSONL.
             drive_service: Underlying DriveService providing Google Drive v3 API access.
+            mcp_client: Optional WorkspaceMcpClient for official drivemcp routing.
         """
         self._settings = settings
         self._state_store = state_store
         self._drive = drive_service
+        self._mcp_client = mcp_client
 
     def resolve_referentiel_folder_id(self) -> str:
         """Resolve the Drive folder ID of _ALFRED_REFERENTIEL_ from bookmarks or local index.
@@ -79,12 +84,11 @@ class DriveGovernanceService:
             List of violation strings when any referenced ID or ancestor is restricted.
         """
         errs: list[str] = []
-        client = self._drive.get_raw_client()
         for cid in (op.file_id, op.target_parent_id, op.shortcut_target_id):
             if not cid:
                 continue
             try:
-                self._assert_governance_allowed(client, cid)
+                self._assert_governance_allowed(None, cid)
             except PermissionError as exc:
                 errs.append(str(exc))
         if op.new_name.strip() == self._settings.referentiel_drive_folder_name:
@@ -104,6 +108,16 @@ class DriveGovernanceService:
         Raises:
             PermissionError: If file_id or target_parent_id touches protected or referentiel trees.
         """
+        self._assert_governance_allowed(None, file_id)
+        self._assert_governance_allowed(None, target_parent_id)
+        if self._mcp_client is not None and self._mcp_client.is_enabled():
+            try:
+                res = mcp_adapters.move_drive_file(self._mcp_client, file_id, target_parent_id)
+                return self._finalize_mcp_result(res, fallback_parent=target_parent_id)
+            except WorkspaceMcpTransportError:
+                if not self._mcp_client.fallback_to_rest_on_error:
+                    raise
+
         client = self._drive.get_raw_client()
         self._assert_governance_allowed(client, file_id)
         self._assert_governance_allowed(client, target_parent_id)
@@ -142,6 +156,15 @@ class DriveGovernanceService:
             raise ValueError("new_name cannot be empty.")
         if cleaned == self._settings.referentiel_drive_folder_name:
             raise PermissionError("Cannot rename an item to _ALFRED_REFERENTIEL_.")
+        self._assert_governance_allowed(None, file_id)
+        if self._mcp_client is not None and self._mcp_client.is_enabled():
+            try:
+                res = mcp_adapters.rename_drive_file(self._mcp_client, file_id, cleaned)
+                return self._finalize_mcp_result(res)
+            except WorkspaceMcpTransportError:
+                if not self._mcp_client.fallback_to_rest_on_error:
+                    raise
+
         client = self._drive.get_raw_client()
         self._assert_governance_allowed(client, file_id)
         updated = (
@@ -170,6 +193,18 @@ class DriveGovernanceService:
             raise ValueError("Folder name cannot be empty.")
         if cleaned == self._settings.referentiel_drive_folder_name:
             raise PermissionError("Direct creation of _ALFRED_REFERENTIEL_ is reserved.")
+        if parent_id:
+            self._assert_governance_allowed(None, parent_id)
+        if self._mcp_client is not None and self._mcp_client.is_enabled():
+            try:
+                res = mcp_adapters.create_drive_folder(
+                    self._mcp_client, cleaned, parent_id=parent_id
+                )
+                return self._finalize_mcp_result(res, fallback_parent=parent_id)
+            except WorkspaceMcpTransportError:
+                if not self._mcp_client.fallback_to_rest_on_error:
+                    raise
+
         client = self._drive.get_raw_client()
         if parent_id:
             self._assert_governance_allowed(client, parent_id)
@@ -276,6 +311,35 @@ class DriveGovernanceService:
         )
         return fp
 
+    def _finalize_mcp_result(
+        self,
+        res: DriveMutationResult,
+        fallback_parent: str = "",
+    ) -> DriveMutationResult:
+        """Sync local Drive index, ledger, and audit after a drivemcp mutation."""
+        parts = res.version_fingerprint.split(":", 2)
+        mtime = parts[2] if len(parts) == 3 else ""
+        parents = (
+            [res.parent_id]
+            if res.parent_id
+            else ([fallback_parent] if fallback_parent else [])
+        )
+        raw_meta: dict[str, Any] = {
+            "id": res.file_id,
+            "name": res.name,
+            "mimeType": res.mime_type,
+            "parents": parents,
+            "modifiedTime": mtime,
+            "headRevisionId": parts[0] if len(parts) >= 1 else "",
+            "md5Checksum": parts[1] if len(parts) >= 2 else "",
+        }
+        return self._finalize_mutation(
+            res.action,
+            raw_meta,
+            fallback_parent=fallback_parent,
+            shortcut_target_id=res.shortcut_target_id,
+        )
+
     def _finalize_mutation(
         self,
         action: DriveGovernanceActionType,
@@ -348,7 +412,7 @@ class DriveGovernanceService:
             segments.reverse()
             entries[eid] = entry.model_copy(update={"path": "/" + "/".join(segments)})
 
-    def _assert_governance_allowed(self, client: Any, item_id: str) -> None:
+    def _assert_governance_allowed(self, client: Any | None, item_id: str) -> None:
         """Raise PermissionError if item_id or any of its ancestors is protected or referentiel."""
         protected = set(self._settings.security.protected_signature_drive_ids)
         ref_id = self.resolve_referentiel_folder_id()
@@ -367,12 +431,13 @@ class DriveGovernanceService:
             )
 
     def _collect_ancestor_chain(
-        self, client: Any, item_id: str, entries: dict[str, DriveEntry]
+        self, client: Any | None, item_id: str, entries: dict[str, DriveEntry]
     ) -> tuple[set[str], set[str]]:
-        """Walk parents from local index or Drive API to collect ancestor IDs and names."""
+        """Walk parents from local index first, falling back to Drive client when provided."""
         ids: set[str] = set()
         names: set[str] = set()
         queue = [item_id]
+        eff_client = client
         while queue:
             cur_id = queue.pop()
             if not cur_id or cur_id in ids:
@@ -382,8 +447,13 @@ class DriveGovernanceService:
                 names.add(entries[cur_id].name)
                 queue.extend(p for p in entries[cur_id].parents if p not in ids)
                 continue
+            if eff_client is None:
+                with contextlib.suppress(Exception):
+                    eff_client = self._drive.get_raw_client()
+            if eff_client is None:
+                continue
             with contextlib.suppress(Exception):
-                meta = client.files().get(fileId=cur_id, fields="id,name,parents").execute()
+                meta = eff_client.files().get(fileId=cur_id, fields="id,name,parents").execute()
                 if isinstance(meta, dict):
                     if meta.get("name"):
                         names.add(str(meta["name"]))

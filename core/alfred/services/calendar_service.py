@@ -1,8 +1,9 @@
-"""Google Calendar API v3 generic multi-calendar service, [HOLD] lifecycle, and FreeBusy."""
+"""Google Calendar API v3 + calendarmcp service, [HOLD] lifecycle, and FreeBusy."""
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 from alfred.domain.calendar_models import (
     CalendarListEntry,
@@ -11,18 +12,25 @@ from alfred.domain.calendar_models import (
 )
 from alfred.domain.models import AlfredPaths, AlfredSettings, CalendarEventItem, fold_accents
 from alfred.repositories.state_store import StateStore
+from alfred.services import workspace_mcp_adapters as mcp_adapters
 from alfred.services.calendar_helpers import (
     build_confirmed_payload,
+    build_event_patch_body,
     build_hold_payload,
-    build_time_bounds,
+    build_insert_event_body,
     compute_confirmation_window,
+    fetch_paginated_calendars,
     fetch_paginated_events,
     match_existing_hold,
     normalize_emails,
+    query_freebusy_intervals,
     sort_events_chronologically,
     strip_hold_prefix,
 )
 from alfred.services.google_auth import GoogleOAuthService
+from alfred.services.workspace_mcp_client import WorkspaceMcpClient, WorkspaceMcpTransportError
+
+_T = TypeVar("_T")
 
 
 class CalendarService:
@@ -35,6 +43,7 @@ class CalendarService:
         calendar_client: Any | None = None,
         oauth_service: GoogleOAuthService | None = None,
         state_store: StateStore | None = None,
+        mcp_client: WorkspaceMcpClient | None = None,
     ) -> None:
         """Initialize the Google Calendar service.
 
@@ -44,13 +53,27 @@ class CalendarService:
             calendar_client: Optional injected Google Calendar v3 client.
             oauth_service: Optional shared GoogleOAuthService instance.
             state_store: Optional StateStore providing persistent [HOLD] allowlist.
+            mcp_client: Optional WorkspaceMcpClient for official calendarmcp routing.
         """
         self._paths = paths
         self._settings = settings
         self._calendar_client = calendar_client
         self._oauth = oauth_service or GoogleOAuthService(paths, settings)
         self._state_store = state_store
+        self._mcp_client = mcp_client
         self._cached_calendars: list[CalendarListEntry] | None = None
+
+    def _call_with_mcp(
+        self, mcp_fn: Callable[[WorkspaceMcpClient], _T], rest_fn: Callable[[], _T]
+    ) -> _T:
+        """Execute via calendarmcp when enabled, falling back to REST only if configured."""
+        if self._mcp_client is not None and self._mcp_client.is_enabled():
+            try:
+                return mcp_fn(self._mcp_client)
+            except WorkspaceMcpTransportError:
+                if not self._mcp_client.fallback_to_rest_on_error:
+                    raise
+        return rest_fn()
 
     def sanitize_guest_attendees(
         self,
@@ -70,8 +93,7 @@ class CalendarService:
         return [addr for addr in normalize_emails(candidates) if addr not in blocked]
 
     def get_effective_hold_allowlist(
-        self,
-        owner_addresses: frozenset[str] = frozenset(),
+        self, owner_addresses: frozenset[str] = frozenset()
     ) -> frozenset[str]:
         """Compute lowercase emails allowed to receive immediate [HOLD] calendar invites.
 
@@ -133,25 +155,10 @@ class CalendarService:
         """
         if self._cached_calendars is not None and not refresh:
             return list(self._cached_calendars)
-        client = self._require_client()
-        entries: list[CalendarListEntry] = []
-        page_token: str | None = None
-        while True:
-            kwargs: dict[str, Any] = {"pageToken": page_token} if page_token else {}
-            listing = client.calendarList().list(**kwargs).execute()
-            for raw in listing.get("items", []):
-                entries.append(
-                    CalendarListEntry(
-                        calendar_id=str(raw.get("id", "")),
-                        summary=str(raw.get("summary", "")),
-                        primary=bool(raw.get("primary", False)),
-                        access_role=str(raw.get("accessRole", "")),
-                        time_zone=str(raw.get("timeZone", "")),
-                    )
-                )
-            page_token = listing.get("nextPageToken")
-            if not page_token:
-                break
+        entries = self._call_with_mcp(
+            mcp_adapters.list_calendars,
+            lambda: fetch_paginated_calendars(self._require_client()),
+        )
         entries.sort(key=lambda item: (not item.primary, fold_accents(item.summary)))
         self._cached_calendars = entries
         return list(entries)
@@ -218,17 +225,7 @@ class CalendarService:
             self.resolve_calendar_selector(c)
             for c in (calendar_ids or [self._settings.primary_calendar_id])
         ]
-        items_spec = [{"id": c} for c in targets]
-        body = {"timeMin": time_min_iso, "timeMax": time_max_iso, "items": items_spec}
-        resp = self._require_client().freebusy().query(body=body).execute()
-        cal_map = resp.get("calendars", {}) if isinstance(resp, dict) else {}
-        intervals = [
-            FreeBusyInterval(calendar_id=cid, start_iso=str(it["start"]), end_iso=str(it["end"]))
-            for cid in targets
-            for it in (cal_map.get(cid, {}).get("busy", []) if isinstance(cal_map, dict) else [])
-            if isinstance(it, dict) and it.get("start") and it.get("end")
-        ]
-        return sorted(intervals, key=lambda iv: (iv.start_iso, iv.end_iso))
+        return query_freebusy_intervals(self._require_client(), targets, time_min_iso, time_max_iso)
 
     def list_events(
         self, calendar_id: str, time_min_iso: str, time_max_iso: str
@@ -241,9 +238,14 @@ class CalendarService:
             time_max_iso: Inclusive upper bound ISO-8601 timestamp.
         """
         resolved_cal = self.resolve_calendar_selector(calendar_id)
-        return fetch_paginated_events(
-            self._require_client(), resolved_cal, time_min_iso,
-            single_events=True, time_max_iso=time_max_iso,
+        return self._call_with_mcp(
+            lambda mcp: mcp_adapters.list_events(
+                mcp, resolved_cal, time_min_iso, time_max_iso, single_events=True
+            ),
+            lambda: fetch_paginated_events(
+                self._require_client(), resolved_cal, time_min_iso,
+                single_events=True, time_max_iso=time_max_iso,
+            ),
         )
 
     def list_future_events(self, calendar_id: str, time_min_iso: str) -> list[CalendarEventItem]:
@@ -254,18 +256,20 @@ class CalendarService:
             time_min_iso: Inclusive lower bound ISO-8601 timestamp.
         """
         resolved_cal = self.resolve_calendar_selector(calendar_id)
-        events = fetch_paginated_events(
-            self._require_client(), resolved_cal, time_min_iso,
-            single_events=False, time_max_iso=None,
+        events = self._call_with_mcp(
+            lambda mcp: mcp_adapters.list_events(
+                mcp, resolved_cal, time_min_iso, None, single_events=False
+            ),
+            lambda: fetch_paginated_events(
+                self._require_client(), resolved_cal, time_min_iso,
+                single_events=False, time_max_iso=None,
+            ),
         )
         return sort_events_chronologically(events)
 
     def insert_event(
-        self,
-        calendar_id: str,
-        event: CalendarEventItem,
-        send_invites: bool = False,
-        owner_addresses: frozenset[str] = frozenset(),
+        self, calendar_id: str, event: CalendarEventItem,
+        send_invites: bool = False, owner_addresses: frozenset[str] = frozenset(),
     ) -> str:
         """Insert a timed, all-day, or recurring event while stripping blocked self-aliases.
 
@@ -276,35 +280,36 @@ class CalendarService:
             owner_addresses: Authenticated mailbox & alias addresses to exclude from guests.
         """
         resolved_cal = self.resolve_calendar_selector(calendar_id)
-        body = build_time_bounds(event.start_iso, event.end_iso, self._settings.timezone)
-        body["summary"] = event.summary
-        body["description"] = event.description
-        if event.location:
-            body["location"] = event.location
-        if event.recurrence:
-            body["recurrence"] = list(event.recurrence)
         guests = self.sanitize_guest_attendees(event.attendees, owner_addresses)
-        events_api = self._require_client().events()
-        if guests:
-            body["attendees"] = [{"email": addr} for addr in guests]
-            mode = "all" if send_invites else "none"
-            created = events_api.insert(calendarId=resolved_cal, body=body, sendUpdates=mode)
-            return str(created.execute()["id"])
-        return str(events_api.insert(calendarId=resolved_cal, body=body).execute()["id"])
+
+        def _rest() -> str:
+            """Insert Calendar event via REST API."""
+            body = build_insert_event_body(event, self._settings.timezone, guests)
+            events_api = self._require_client().events()
+            if guests:
+                mode = "all" if send_invites else "none"
+                created = events_api.insert(
+                    calendarId=resolved_cal, body=body, sendUpdates=mode
+                ).execute()
+                return str(created["id"])
+            return str(events_api.insert(calendarId=resolved_cal, body=body).execute()["id"])
+
+        if event.recurrence:
+            return _rest()
+        return self._call_with_mcp(
+            lambda mcp: mcp_adapters.insert_simple_event(
+                mcp, resolved_cal, event, timezone=self._settings.timezone,
+                attendees=guests, send_invites=send_invites,
+            ),
+            _rest,
+        )
 
     def update_event(
-        self,
-        calendar_id: str,
-        event_id: str,
-        summary: str | None = None,
-        start_iso: str | None = None,
-        end_iso: str | None = None,
-        description: str | None = None,
-        location: str | None = None,
-        attendees: list[str] | None = None,
-        recurrence: list[str] | None = None,
-        send_invites: bool = True,
-        owner_addresses: frozenset[str] = frozenset(),
+        self, calendar_id: str, event_id: str, summary: str | None = None,
+        start_iso: str | None = None, end_iso: str | None = None,
+        description: str | None = None, location: str | None = None,
+        attendees: list[str] | None = None, recurrence: list[str] | None = None,
+        send_invites: bool = True, owner_addresses: frozenset[str] = frozenset(),
     ) -> str:
         """Patch an existing Google Calendar event while stripping blocked self-aliases.
 
@@ -322,22 +327,16 @@ class CalendarService:
             owner_addresses: Authenticated mailbox & alias addresses to exclude from guests.
         """
         resolved_cal = self.resolve_calendar_selector(calendar_id)
-        patch_body: dict[str, Any] = {}
-        if start_iso is not None and end_iso is not None:
-            patch_body.update(build_time_bounds(start_iso, end_iso, self._settings.timezone))
-        for field_name, val in (
-            ("summary", summary), ("description", description), ("location", location)
-        ):
-            if val is not None:
-                patch_body[field_name] = val
-        if recurrence is not None:
-            patch_body["recurrence"] = list(recurrence)
-        send_mode = "none"
-        if attendees is not None:
-            guests = self.sanitize_guest_attendees(attendees, owner_addresses)
-            patch_body["attendees"] = [{"email": addr} for addr in guests]
-            if guests and send_invites:
-                send_mode = "all"
+        guests = (
+            self.sanitize_guest_attendees(attendees, owner_addresses)
+            if attendees is not None
+            else None
+        )
+        patch_body = build_event_patch_body(
+            self._settings.timezone, summary=summary, start_iso=start_iso, end_iso=end_iso,
+            description=description, location=location, recurrence=recurrence, guests=guests,
+        )
+        send_mode = "all" if (guests and send_invites) else "none"
         updated = self._require_client().events().patch(
             calendarId=resolved_cal, eventId=event_id, body=patch_body, sendUpdates=send_mode,
         ).execute()
@@ -374,8 +373,10 @@ class CalendarService:
             slot, self._settings.timezone, allowed_guests, all_candidates, thread_id, message_id
         )
         send_updates = "all" if (allowed_guests and slot.send_invites) else "none"
-        res = self._require_client().events().insert(
-            calendarId=resolved_cal, body=body, sendUpdates=send_updates
+        res = (
+            self._require_client()
+            .events()
+            .insert(calendarId=resolved_cal, body=body, sendUpdates=send_updates)
         )
         return str(res.execute()["id"])
 
@@ -448,8 +449,10 @@ class CalendarService:
         events_api = self._require_client().events()
         if existing_hold_id:
             saved = events_api.update(
-                calendarId=calendar_id, eventId=existing_hold_id,
-                body=body, sendUpdates=send_updates,
+                calendarId=calendar_id,
+                eventId=existing_hold_id,
+                body=body,
+                sendUpdates=send_updates,
             ).execute()
             return str(saved.get("id") or existing_hold_id)
         inserted = events_api.insert(
@@ -466,10 +469,20 @@ class CalendarService:
             send_updates: Optional Google Calendar sendUpdates mode ('all' or 'none').
         """
         resolved_cal = self.resolve_calendar_selector(calendar_id)
-        kwargs: dict[str, Any] = {"calendarId": resolved_cal, "eventId": event_id}
-        if send_updates:
-            kwargs["sendUpdates"] = send_updates
-        self._require_client().events().delete(**kwargs).execute()
+
+        def _rest() -> None:
+            """Delete Calendar event via REST API."""
+            kwargs: dict[str, Any] = {"calendarId": resolved_cal, "eventId": event_id}
+            if send_updates:
+                kwargs["sendUpdates"] = send_updates
+            self._require_client().events().delete(**kwargs).execute()
+
+        self._call_with_mcp(
+            lambda mcp: mcp_adapters.delete_event(
+                mcp, resolved_cal, event_id, send_updates=send_updates
+            ),
+            _rest,
+        )
 
     def _require_client(self) -> Any:
         """Return injected Calendar client or build lazily via GoogleOAuthService."""

@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from alfred.domain.models import AlfredPaths, AlfredSettings
+from alfred.domain.workspace_mcp_models import WorkspaceMcpMode
 from alfred.repositories.json_repository import atomic_write_text
 
 
@@ -34,20 +35,46 @@ class GoogleOAuthService:
         self._settings = settings
         self._input_fn = input_fn
 
-    def load_credentials(self) -> Any:
-        """Load OAuth2 user credentials from token.json and refresh/persist when expired.
+    def has_agent_oauth_client(self) -> bool:
+        """Return True when a dedicated agent Desktop OAuth2 client file is present."""
+        return any(
+            (self._paths.secrets_dir / name).is_file()
+            for name in ("agent_client_secrets.json", "agent_client_secret.json")
+        )
+
+    def has_agent_token(self) -> bool:
+        """Return True when a dedicated agent OAuth2 token file exists in secrets_dir."""
+        return (self._paths.secrets_dir / "agent_token.json").is_file()
+
+    def is_mcp_active(self) -> bool:
+        """Return True when Google Workspace MCP v1 routing is active under current settings."""
+        mode = self._settings.workspace_mcp.mode
+        if mode == WorkspaceMcpMode.REST_ONLY:
+            return False
+        if mode == WorkspaceMcpMode.MCP_PREFERRED:
+            return True
+        return self.has_agent_token()
+
+    def load_credentials(self, agent: bool = False) -> Any:
+        """Load OAuth2 credentials from token.json or agent_token.json and refresh when expired.
+
+        Args:
+            agent: When True, load and refresh dedicated agent credentials instead of primary.
 
         Returns:
             Valid google.oauth2.credentials.Credentials object.
 
         Raises:
-            RuntimeError: If token.json is missing or expired without a refresh_token.
+            RuntimeError: If the target token file is missing or expired without refresh_token.
         """
-        token_file = self._paths.secrets_dir / "token.json"
+        token_name = "agent_token.json" if agent else "token.json"
+        auth_cmd = "alfred auth-google --agent" if agent else "alfred auth-google"
+        client_hint = "agent_client_secrets.json" if agent else "client_secrets.json"
+        token_file = self._paths.secrets_dir / token_name
         if not token_file.exists():
             raise RuntimeError(
-                "Google OAuth2 token.json is missing; run 'alfred auth-google' after placing "
-                "client_secrets.json inside instance/secrets/."
+                f"Google OAuth2 {token_name} is missing; run '{auth_cmd}' after placing "
+                f"{client_hint} inside instance/secrets/."
             )
         from google.oauth2.credentials import Credentials
 
@@ -64,10 +91,28 @@ class GoogleOAuthService:
                 self._write_secret_file(token_file, str(creds.to_json()))
             else:
                 raise RuntimeError(
-                    "Google OAuth2 token.json is invalid/expired without refresh_token; "
-                    "re-run 'alfred auth-google'."
+                    f"Google OAuth2 {token_name} is invalid/expired without refresh_token; "
+                    f"re-run '{auth_cmd}'."
                 )
         return creds
+
+    def load_mcp_access_token(self) -> str:
+        """Load an active OAuth2 bearer access token for Google Workspace MCP HTTP calls.
+
+        Returns:
+            Non-empty OAuth2 bearer token string.
+
+        Raises:
+            RuntimeError: If credentials are unavailable or lack an access token.
+        """
+        use_agent = (
+            self._settings.workspace_mcp.use_separate_agent_oauth and self.has_agent_token()
+        )
+        creds = self.load_credentials(agent=True) if use_agent else self.load_credentials()
+        token = getattr(creds, "token", None)
+        if not isinstance(token, str) or not token.strip():
+            raise RuntimeError("Loaded Google OAuth2 credentials lack a valid access token.")
+        return token.strip()
 
     def build_api_client(self, api_name: str, api_version: str) -> Any:
         """Build an authenticated Google Workspace discovery client with refreshed credentials.
@@ -84,20 +129,21 @@ class GoogleOAuthService:
         creds = self.load_credentials()
         return build(api_name, api_version, credentials=creds)
 
-    def start_headless_auth(self, port: int = 8085) -> str:
+    def start_headless_auth(self, port: int = 8085, agent: bool = False) -> str:
         """Generate a PKCE OAuth2 authorization URL and persist pending CSRF/verifier state.
 
         Args:
             port: Local loopback port encoded into the redirect URI (defaults to 8085 if <= 0).
+            agent: When True, use agent_client_secrets.json (if present) & agent_oauth_pending.json.
 
         Returns:
             Google OAuth2 consent URL for the operator to open in any browser.
 
         Raises:
-            FileNotFoundError: If neither client_secrets.json nor client_secret.json exists.
+            FileNotFoundError: If no matching OAuth client JSON file exists.
         """
         eff_port = port if port > 0 else 8085
-        secrets_file = self._resolve_client_secrets_file()
+        secrets_file = self._resolve_client_secrets_file(agent=agent)
         from google_auth_oauthlib.flow import InstalledAppFlow
 
         flow = InstalledAppFlow.from_client_secrets_file(
@@ -109,7 +155,8 @@ class GoogleOAuthService:
         auth_url, state = flow.authorization_url(access_type="offline", prompt="consent")
         raw_verifier = getattr(flow, "code_verifier", None)
         code_verifier = str(raw_verifier) if raw_verifier is not None else None
-        pending_file = self._paths.secrets_dir / "oauth_pending.json"
+        pending_name = "agent_oauth_pending.json" if agent else "oauth_pending.json"
+        pending_file = self._paths.secrets_dir / pending_name
         pending_payload: dict[str, Any] = {
             "state": str(state),
             "code_verifier": code_verifier,
@@ -119,26 +166,28 @@ class GoogleOAuthService:
         self._write_secret_file(pending_file, json.dumps(pending_payload, indent=2) + "\n")
         return str(auth_url)
 
-    def complete_headless_auth(self, redirect_url_or_code: str) -> Path:
+    def complete_headless_auth(self, redirect_url_or_code: str, agent: bool = False) -> Path:
         """Complete a two-step PKCE OAuth2 flow from a redirected localhost URL or raw code.
 
         Args:
             redirect_url_or_code: Full localhost redirect URL or raw authorization code string.
+            agent: When True, persist credentials to instance/secrets/agent_token.json.
 
         Returns:
-            Resolved Path to the persisted instance/secrets/token.json file.
+            Resolved Path to the persisted token.json or agent_token.json file.
 
         Raises:
-            FileNotFoundError: If oauth_pending.json or client_secrets.json is missing.
+            FileNotFoundError: If pending state or client secrets JSON is missing.
             ValueError: If anti-CSRF state validation fails or authorization code is invalid.
-            RuntimeError: If oauth_pending.json is malformed or incomplete.
+            RuntimeError: If pending OAuth JSON is malformed or incomplete.
         """
-        pending_file = self._paths.secrets_dir / "oauth_pending.json"
+        pending_name = "agent_oauth_pending.json" if agent else "oauth_pending.json"
+        pending_file = self._paths.secrets_dir / pending_name
         expected_state, redirect_uri, scopes, code_verifier = self._load_pending_oauth(
             pending_file
         )
         code = self._extract_auth_code(redirect_url_or_code, expected_state)
-        secrets_file = self._resolve_client_secrets_file()
+        secrets_file = self._resolve_client_secrets_file(agent=agent)
         from google_auth_oauthlib.flow import InstalledAppFlow
 
         flow = InstalledAppFlow.from_client_secrets_file(str(secrets_file), scopes)
@@ -146,7 +195,8 @@ class GoogleOAuthService:
         if code_verifier is not None:
             flow.code_verifier = code_verifier
         flow.fetch_token(code=code)
-        token_file = self._paths.secrets_dir / "token.json"
+        token_name = "agent_token.json" if agent else "token.json"
+        token_file = self._paths.secrets_dir / token_name
         self._write_secret_file(token_file, str(flow.credentials.to_json()))
         pending_file.unlink(missing_ok=True)
         return token_file
@@ -155,8 +205,9 @@ class GoogleOAuthService:
         self,
         port: int = 0,
         open_browser: bool = True,
+        agent: bool = False,
     ) -> Path:
-        """Run interactive OAuth2 InstalledAppFlow from client_secrets.json and save token.json.
+        """Run interactive OAuth2 InstalledAppFlow and save token.json or agent_token.json.
 
         Uses two-step PKCE paste flow when open_browser is False in an interactive SSH/TTY
         session (or when input_fn is injected), otherwise runs the local loopback server.
@@ -164,17 +215,18 @@ class GoogleOAuthService:
         Args:
             port: Local loopback callback port (0 selects an available ephemeral port).
             open_browser: Whether to open the authorization URL in a local browser.
+            agent: When True, authorize the dedicated AI-agent OAuth client into agent_token.json.
 
         Returns:
-            Resolved Path to the persisted instance/secrets/token.json file.
+            Resolved Path to the persisted token.json or agent_token.json file.
 
         Raises:
-            FileNotFoundError: If neither client_secrets.json nor client_secret.json exists.
+            FileNotFoundError: If no matching OAuth client JSON file exists.
             ValueError: If pasted redirect URL/code is empty or fails state validation.
         """
         if not open_browser and (self._input_fn is not None or sys.stdin.isatty()):
             eff_port = port if port > 0 else 8085
-            auth_url = self.start_headless_auth(port=eff_port)
+            auth_url = self.start_headless_auth(port=eff_port, agent=agent)
             print(
                 "\n=== Google OAuth2 Authentication (Headless / SSH Mode) ===\n"
                 "1. Open the following URL in your local browser:\n"
@@ -187,9 +239,9 @@ class GoogleOAuthService:
             pasted = reader("Redirect URL or OAuth2 code: ").strip()
             if not pasted:
                 raise ValueError("Empty OAuth2 redirect URL or authorization code.")
-            return self.complete_headless_auth(pasted)
+            return self.complete_headless_auth(pasted, agent=agent)
 
-        secrets_file = self._resolve_client_secrets_file()
+        secrets_file = self._resolve_client_secrets_file(agent=agent)
         from google_auth_oauthlib.flow import InstalledAppFlow
 
         flow = InstalledAppFlow.from_client_secrets_file(
@@ -197,7 +249,8 @@ class GoogleOAuthService:
             self._settings.oauth_scopes,
         )
         creds = flow.run_local_server(port=port, open_browser=open_browser)
-        token_file = self._paths.secrets_dir / "token.json"
+        token_name = "agent_token.json" if agent else "token.json"
+        token_file = self._paths.secrets_dir / token_name
         self._write_secret_file(token_file, str(creds.to_json()))
         return token_file
 
@@ -261,13 +314,24 @@ class GoogleOAuthService:
         atomic_write_text(target_path, content)
         os.chmod(target_path, 0o600)
 
-    def _resolve_client_secrets_file(self) -> Path:
-        """Locate client_secrets.json or client_secret.json inside instance/secrets/."""
-        for candidate_name in ("client_secrets.json", "client_secret.json"):
+    def _resolve_client_secrets_file(self, agent: bool = False) -> Path:
+        """Locate agent_client_secrets.json (when agent=True) or client_secrets.json."""
+        candidates = (
+            (
+                "agent_client_secrets.json",
+                "agent_client_secret.json",
+                "client_secrets.json",
+                "client_secret.json",
+            )
+            if agent
+            else ("client_secrets.json", "client_secret.json")
+        )
+        for candidate_name in candidates:
             candidate = self._paths.secrets_dir / candidate_name
             if candidate.exists():
                 return candidate
+        hint = "agent_client_secrets.json" if agent else "client_secrets.json"
         raise FileNotFoundError(
-            f"Missing client_secrets.json in {self._paths.secrets_dir}; "
+            f"Missing {hint} in {self._paths.secrets_dir}; "
             "download Desktop OAuth2 client credentials from Google Cloud Console."
         )

@@ -281,6 +281,7 @@ class CliController:
         p_auth.add_argument("--no-browser", action="store_true")
         p_auth.add_argument("--print-url", action="store_true")
         p_auth.add_argument("--redirect-url", default="")
+        p_auth.add_argument("--agent", action="store_true")
 
         p_ws = sub.add_parser("init-workspaces")
         p_ws.add_argument("--prune-legacy", action="store_true")
@@ -363,11 +364,16 @@ class CliController:
         port = int(args.port)
         print_url = bool(args.print_url)
         redirect_url = str(args.redirect_url).strip()
+        agent = bool(args.agent)
         if print_url and redirect_url:
             raise ValueError("Cannot pass both --print-url and --redirect-url simultaneously.")
         if print_url:
             eff_port = port if port > 0 else 8085
-            auth_url = self._oauth.start_headless_auth(port=eff_port)
+            auth_url = (
+                self._oauth.start_headless_auth(port=eff_port, agent=True)
+                if agent
+                else self._oauth.start_headless_auth(port=eff_port)
+            )
             payload = {
                 "auth_url": auth_url,
                 "redirect_uri": f"http://localhost:{eff_port}/",
@@ -376,11 +382,20 @@ class CliController:
             print(json.dumps(payload, indent=2))
             return 0
         if redirect_url:
-            token_path = self._oauth.complete_headless_auth(redirect_url)
+            token_path = (
+                self._oauth.complete_headless_auth(redirect_url, agent=True)
+                if agent
+                else self._oauth.complete_headless_auth(redirect_url)
+            )
             print(json.dumps({"token_path": str(token_path), "status": "OK"}, indent=2))
             return 0
-        token_path = self._oauth.bootstrap_interactive_token(
-            port=port, open_browser=not bool(args.no_browser)
+        open_browser = not bool(args.no_browser)
+        token_path = (
+            self._oauth.bootstrap_interactive_token(
+                port=port, open_browser=open_browser, agent=True
+            )
+            if agent
+            else self._oauth.bootstrap_interactive_token(port=port, open_browser=open_browser)
         )
         print(json.dumps({"token_path": str(token_path), "status": "OK"}, indent=2))
         return 0

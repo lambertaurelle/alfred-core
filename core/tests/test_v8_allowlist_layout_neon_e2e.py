@@ -118,8 +118,8 @@ class _E2EGmailScheduleClient:
         )
 
 
-def test_e2e_settings_examples_declare_carbon_neon_and_priority_allowlists() -> None:
-    """Verify both settings.example.yaml files declare Carbon/Neon defaults and allowlists."""
+def test_e2e_settings_examples_declare_carbon_hydrogen_and_priority_allowlists() -> None:
+    """Verify both settings.example.yaml files declare Carbon/Hydrogen defaults & allowlists."""
     example_paths = (
         WORKTREE_ROOT / "core" / "config" / "settings.example.yaml",
         WORKTREE_ROOT / "instance" / "config" / "settings.example.yaml",
@@ -129,18 +129,18 @@ def test_e2e_settings_examples_declare_carbon_neon_and_priority_allowlists() -> 
         assert isinstance(raw, dict), f"Invalid YAML in {yaml_path}"
         models = raw["models"]
         assert models["orchestrator_model"] == "gemini-pro-orchestrator"
-        assert models["light_model"] == "gemini-pro-orchestrator-neon"
-        assert models["light_effort"] == ""
-        assert models["trace_model"] == "gemini-pro-orchestrator-neon"
-        assert models["trace_effort"] == ""
+        assert models["light_model"] == "gemini-4-hydrogen-high"
+        assert models["light_effort"] == "high"
+        assert models["trace_model"] == "gemini-4-hydrogen-high"
+        assert models["trace_effort"] == "high"
 
         inbox = raw["inbox"]
         assert inbox["allowlist_senders"] == []
         assert inbox["allowlist_domains"] == []
 
 
-def test_e2e_cognitive_triage_prompt_renders_neon_carbon_and_conflict_rules() -> None:
-    """Verify build_cognitive_triage_prompt references Neon/Carbon and calendar conflict checks."""
+def test_e2e_cognitive_triage_prompt_renders_hydrogen_carbon_and_conflict_rules() -> None:
+    """Verify build_cognitive_triage_prompt references Hydrogen/Carbon and conflict checks."""
     msg = EmailMessage(
         message_id="m_prompt_1",
         thread_id="th_prompt_1",
@@ -156,9 +156,9 @@ def test_e2e_cognitive_triage_prompt_renders_neon_carbon_and_conflict_rules() ->
         calendar_context="2026-12-22 (All-day): Family Vacation",
         paths=AlfredPaths.from_env(WORKTREE_ROOT),
     )
-    assert "Orchestrator (Neon)" in rendered
+    assert "Gemini 4 Hydrogen (High)" in rendered or "Hydrogen" in rendered
     assert "Orchestrator (Carbon)" in rendered or "Orchestrator Carbon" in rendered
-    assert "hydrogen" not in rendered.lower()
+    assert "orchestrator-neon" not in rendered.lower()
     assert "CONFIRM_EVENT" in rendered and "CREATE_HOLD" in rendered
     lowered = rendered.lower()
     assert "all-day" in lowered
@@ -166,8 +166,8 @@ def test_e2e_cognitive_triage_prompt_renders_neon_carbon_and_conflict_rules() ->
     assert "reason" in rendered and "research_brief" in rendered
 
 
-def test_e2e_templates_manifests_and_docs_purge_hydrogen_for_neon() -> None:
-    """Verify prompt templates, plan-executor, root docs, and workspace AGENTS.md use Neon."""
+def test_e2e_templates_manifests_and_docs_purge_neon_for_hydrogen() -> None:
+    """Verify prompt templates, plan-executor, root docs, and workspace AGENTS.md use Hydrogen."""
     operational_ws = (
         "alfred-onboard",
         "alfred-life",
@@ -190,11 +190,11 @@ def test_e2e_templates_manifests_and_docs_purge_hydrogen_for_neon() -> None:
     ]
     for path in checked_files:
         low = path.read_text(encoding="utf-8").lower()
-        assert "gemini-4-hydrogen" not in low, f"Legacy model ID remains in {path}"
-        assert "hydrogen" not in low, f"Legacy Hydrogen reference remains in {path}"
+        assert "gemini-pro-orchestrator-neon" not in low, f"Legacy Neon ID remains in {path}"
+        assert "orchestrator (neon)" not in low, f"Legacy Neon reference remains in {path}"
         assert "model: flash" not in low, f"Legacy 'model: flash' remains in {path}"
 
-    must_mention_neon = [
+    must_mention_hydrogen = [
         WORKTREE_ROOT / "core" / "templates" / "prompts" / "inbox_gate_simple.md",
         WORKTREE_ROOT / "core" / "templates" / "prompts" / "inbox_gate_complex.md",
         WORKTREE_ROOT / ".agents" / "agents" / "plan-executor.md",
@@ -202,11 +202,11 @@ def test_e2e_templates_manifests_and_docs_purge_hydrogen_for_neon() -> None:
         WORKTREE_ROOT / "README.md",
         *ws_manifests,
     ]
-    for path in must_mention_neon:
+    for path in must_mention_hydrogen:
         text = path.read_text(encoding="utf-8")
         assert (
-            "Orchestrator (Neon)" in text or "gemini-pro-orchestrator-neon" in text
-        ), f"Expected Neon routing reference in {path}"
+            "Gemini 4 Hydrogen (High)" in text or "gemini-4-hydrogen-high" in text
+        ), f"Expected Hydrogen routing reference in {path}"
 
 
 def _build_schedule_raw_payload(pdf_bytes: bytes) -> dict[str, Any]:

@@ -1,4 +1,4 @@
-# Action Plan `alfred-inbox` — 2-Speed Complex Case (`Orchestrator (Neon)` -> `Orchestrator (Carbon)` -> `Orchestrator (Neon)`)
+# Action Plan `alfred-inbox` — 2-Speed Complex Case (`Gemini 4 Hydrogen (High)` -> `Orchestrator (Carbon)` -> `Gemini 4 Hydrogen (High)`)
 
 ## 1. Email Summary
 - **From**: `{{sender}}`
@@ -16,4 +16,4 @@
 ## 4. Post-`Proceed` Two-Speed Deep Study
 Immediately after **`Proceed`** approval:
 1. **`Orchestrator (Carbon)` Study**: invoke `study-orchestrator` (`gemini-pro-orchestrator`, without `--effort`) to cross-reference Tier-3 Google Drive documents (`alfred read-drive`), Gmail thread history, and applicable regulations.
-2. **`Orchestrator (Neon)` Execution**: apply the approved outcome via `plan-executor` (`gemini-pro-orchestrator-neon`, without `--effort`) and archive the Gmail thread.
+2. **`Gemini 4 Hydrogen (High)` Execution**: apply the approved outcome via `plan-executor` (`gemini-4-hydrogen-high`, `--effort high`) and archive the Gmail thread.

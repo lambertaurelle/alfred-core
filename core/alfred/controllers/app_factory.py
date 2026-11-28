@@ -25,6 +25,7 @@ from alfred.services.onboarding_service import OnboardingService
 from alfred.services.routine_service import RoutineService
 from alfred.services.signature_vault_service import SignatureVaultService
 from alfred.services.tasks_service import TasksService
+from alfred.services.workspace_mcp_client import WorkspaceMcpClient
 from alfred.services.workspace_service import WorkspaceService
 
 if TYPE_CHECKING:
@@ -54,40 +55,49 @@ def build_cli_controller(
     oauth: GoogleOAuthService = service_overrides.get("oauth_service") or GoogleOAuthService(
         paths=eff_paths, settings=settings
     )
+    mcp_client: WorkspaceMcpClient = service_overrides.get(
+        "workspace_mcp_client"
+    ) or WorkspaceMcpClient(settings=settings, oauth_service=oauth)
     drive: DriveService = service_overrides.get("drive_service") or DriveService(
-        paths=eff_paths, settings=settings, state_store=store, oauth_service=oauth
+        paths=eff_paths, settings=settings, state_store=store,
+        oauth_service=oauth, mcp_client=mcp_client,
     )
     token_file = eff_paths.secrets_dir / "token.json"
+    agent_token_file = eff_paths.secrets_dir / "agent_token.json"
     knowledge: KnowledgeService = service_overrides.get("knowledge_service") or KnowledgeService(
         paths=eff_paths,
         settings=settings,
         state_store=store,
         backup_fn=lambda fn, raw: (
             drive.backup_markdown_file(fn, raw)
-            if token_file.exists() and settings.features.drive_knowledge_sync
+            if (token_file.exists() or agent_token_file.exists())
+            and settings.features.drive_knowledge_sync
             else ""
         ),
     )
     gmail: GmailService = service_overrides.get("gmail_service") or GmailService(
-        paths=eff_paths, settings=settings, oauth_service=oauth
+        paths=eff_paths, settings=settings, oauth_service=oauth, mcp_client=mcp_client
     )
     calendar: Any = service_overrides.get("calendar_service") or CalendarService(
-        paths=eff_paths, settings=settings, oauth_service=oauth, state_store=store
+        paths=eff_paths, settings=settings, oauth_service=oauth,
+        state_store=store, mcp_client=mcp_client,
     )
     tasks: Any = service_overrides.get("tasks_service") or TasksService(
-        paths=eff_paths, settings=settings, oauth_service=oauth
+        paths=eff_paths, settings=settings, oauth_service=oauth, mcp_client=mcp_client
     )
     contacts: Any = service_overrides.get("contacts_service") or ContactsService(
-        paths=eff_paths, settings=settings, oauth_service=oauth
+        paths=eff_paths, settings=settings, oauth_service=oauth, mcp_client=mcp_client
     )
     suite: GoogleWorkspaceSuiteService = service_overrides.get(
         "suite_service"
-    ) or GoogleWorkspaceSuiteService(paths=eff_paths, settings=settings, oauth_service=oauth)
+    ) or GoogleWorkspaceSuiteService(
+        paths=eff_paths, settings=settings, oauth_service=oauth, mcp_client=mcp_client
+    )
     agy: AgySessionManager = service_overrides.get("agy_manager") or AgySessionManager(
         paths=eff_paths, settings=settings, state_store=store
     )
     return _assemble_controller(
-        CliController, eff_paths, settings, store, oauth, drive, knowledge,
+        CliController, eff_paths, settings, store, oauth, mcp_client, drive, knowledge,
         gmail, calendar, tasks, contacts, suite, agy, service_overrides,
     )
 
@@ -98,6 +108,7 @@ def _assemble_controller(
     settings: AlfredSettings,
     store: StateStore,
     oauth: GoogleOAuthService,
+    mcp_client: WorkspaceMcpClient,
     drive: DriveService,
     knowledge: KnowledgeService,
     gmail: GmailService,
@@ -121,7 +132,7 @@ def _assemble_controller(
         settings=settings, attachment_bridge=attachment_bridge,
     )
     drive_gov = overrides.get("drive_governance_service") or DriveGovernanceService(
-        settings, store, drive
+        settings, store, drive, mcp_client=mcp_client
     )
     drive_watcher = overrides.get("drive_watcher_service") or DriveWatcherService(
         paths, settings, store, drive, drive_gov, knowledge, agy
@@ -147,6 +158,6 @@ def _assemble_controller(
         delegation_service=delegation, onboarding_service=onboarding,
         signature_service=signature, mcp_service=mcp, paths=paths,
         attachment_bridge=overrides.get("attachment_bridge"),
-        drive_governance_service=overrides.get("drive_governance_service"),
-        drive_watcher_service=overrides.get("drive_watcher_service"),
+        drive_governance_service=drive_gov,
+        drive_watcher_service=drive_watcher,
     )

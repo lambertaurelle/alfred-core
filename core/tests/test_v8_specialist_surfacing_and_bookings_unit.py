@@ -200,8 +200,8 @@ def test_specialist_trace_service_surfaces_visible_executed_trace(
     assert len(cmds) == 1
     cmd = cmds[0]
     assert cmd[cmd.index("--project") + 1] == expected_project
-    assert cmd[cmd.index("--model") + 1] == "gemini-pro-orchestrator-neon"
-    assert "--effort" not in cmd
+    assert cmd[cmd.index("--model") + 1] == "gemini-4-hydrogen-high"
+    assert cmd[cmd.index("--effort") + 1] == "high"
 
     pbtxt_text = (agy_dir / "annotations" / f"{conv_id}.pbtxt").read_text(encoding="utf-8")
     assert "archived:false" in pbtxt_text and "archived:true" not in pbtxt_text

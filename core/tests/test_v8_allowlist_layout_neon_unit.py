@@ -57,7 +57,7 @@ def _build_two_column_schedule_pdf() -> bytes:
 
 
 def test_model_routing_config_defaults_and_from_dict() -> None:
-    """Verify Carbon/Neon default fields and empty effort strings on ModelRoutingConfig."""
+    """Verify Carbon Brain and Hydrogen (High) default fields on ModelRoutingConfig."""
     candidates = (
         ModelRoutingConfig(),
         ModelRoutingConfig.from_dict({}),
@@ -65,14 +65,14 @@ def test_model_routing_config_defaults_and_from_dict() -> None:
     )
     for cfg in candidates:
         assert cfg.orchestrator_model == "gemini-pro-orchestrator"
-        assert cfg.light_model == "gemini-pro-orchestrator-neon"
-        assert cfg.light_effort == ""
-        assert cfg.trace_model == "gemini-pro-orchestrator-neon"
-        assert cfg.trace_effort == ""
+        assert cfg.light_model == "gemini-4-hydrogen-high"
+        assert cfg.light_effort == "high"
+        assert cfg.trace_model == "gemini-4-hydrogen-high"
+        assert cfg.trace_effort == "high"
 
 
 def test_model_routing_is_brain_workspace_and_resolution(tmp_path: Path) -> None:
-    """Verify is_brain_workspace, muscle Neon routing without --effort, and force_orchestrator."""
+    """Verify Brain Carbon routing, Muscle Hydrogen (High) + --effort high, & escalation."""
     cfg = ModelRoutingConfig()
     brain_roles = (
         "onboard", "life", "evolve",
@@ -90,26 +90,33 @@ def test_model_routing_is_brain_workspace_and_resolution(tmp_path: Path) -> None
     )
     for role in muscle_roles:
         assert cfg.is_brain_workspace(role) is False
-        assert cfg.resolve_for_workspace(role) == ("gemini-pro-orchestrator-neon", None)
+        assert cfg.resolve_for_workspace(role) == ("gemini-4-hydrogen-high", "high")
 
     assert cfg.resolve_for_workspace("alfred-inbox", force_orchestrator=True) == (
         "gemini-pro-orchestrator",
         None,
     )
-    assert cfg.resolve_trace() == ("gemini-pro-orchestrator-neon", None)
+    assert cfg.resolve_trace() == ("gemini-4-hydrogen-high", "high")
 
     paths = AlfredPaths.from_env(tmp_path)
     agy = AgySessionManager(
         paths, AlfredSettings(), StateStore(paths), antigravity_data_dir=tmp_path / "agy"
     )
-    assert agy.build_model_cli_flags("alfred-inbox") == ["--model", "gemini-pro-orchestrator-neon"]
+    assert agy.build_model_cli_flags("alfred-inbox") == [
+        "--model",
+        "gemini-4-hydrogen-high",
+        "--effort",
+        "high",
+    ]
     assert agy.build_model_cli_flags("alfred-inbox", force_orchestrator=True) == [
         "--model",
         "gemini-pro-orchestrator",
     ]
     assert agy.build_model_cli_flags("alfred-inbox", trace=True) == [
         "--model",
-        "gemini-pro-orchestrator-neon",
+        "gemini-4-hydrogen-high",
+        "--effort",
+        "high",
     ]
 
 
@@ -197,10 +204,16 @@ def test_spawn_timeouts_brain_vs_neon_muscle_and_custom_workspaces(
     agy.create_session("custom-life", "m3", "# Plan", spawn_live=True)
     agy.create_session("custom-inbox", "m4", "# Plan", spawn_live=True)
 
-    assert recorded[0][1] == 180 and "gemini-pro-orchestrator-neon" in recorded[0][0]
+    assert recorded[0][1] == 180
+    assert recorded[0][0][recorded[0][0].index("--model") + 1] == "gemini-4-hydrogen-high"
+    assert recorded[0][0][recorded[0][0].index("--effort") + 1] == "high"
     assert recorded[1][1] == 600 and "gemini-pro-orchestrator" in recorded[1][0]
+    assert "--effort" not in recorded[1][0]
     assert recorded[2][1] == 600 and "gemini-pro-orchestrator" in recorded[2][0]
-    assert recorded[3][1] == 180 and "gemini-pro-orchestrator-neon" in recorded[3][0]
+    assert "--effort" not in recorded[2][0]
+    assert recorded[3][1] == 180
+    assert recorded[3][0][recorded[3][0].index("--model") + 1] == "gemini-4-hydrogen-high"
+    assert recorded[3][0][recorded[3][0].index("--effort") + 1] == "high"
 
 
 def test_priority_allowlist_normalization_and_sender_matching() -> None:

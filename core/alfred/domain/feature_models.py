@@ -238,10 +238,10 @@ class ModelRoutingConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     orchestrator_model: str = "gemini-pro-orchestrator"
-    light_model: str = "gemini-pro-orchestrator-neon"
-    light_effort: str = ""
-    trace_model: str = "gemini-pro-orchestrator-neon"
-    trace_effort: str = ""
+    light_model: str = "gemini-4-hydrogen-high"
+    light_effort: str = "high"
+    trace_model: str = "gemini-4-hydrogen-high"
+    trace_effort: str = "high"
 
     @classmethod
     def from_dict(cls, raw: object) -> ModelRoutingConfig:
@@ -257,10 +257,10 @@ class ModelRoutingConfig(BaseModel):
             return cls()
         return cls(
             orchestrator_model=str(raw.get("orchestrator_model", "gemini-pro-orchestrator")),
-            light_model=str(raw.get("light_model", "gemini-pro-orchestrator-neon")),
-            light_effort=str(raw.get("light_effort", "")),
-            trace_model=str(raw.get("trace_model", "gemini-pro-orchestrator-neon")),
-            trace_effort=str(raw.get("trace_effort", "")),
+            light_model=str(raw.get("light_model", "gemini-4-hydrogen-high")),
+            light_effort=str(raw.get("light_effort", "high")),
+            trace_model=str(raw.get("trace_model", "gemini-4-hydrogen-high")),
+            trace_effort=str(raw.get("trace_effort", "high")),
         )
 
     def is_brain_workspace(self, workspace_or_role: str) -> bool:

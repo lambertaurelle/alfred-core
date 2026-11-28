@@ -29,6 +29,7 @@ def register_gcp_parsers(sub: Any) -> None:
     p_gcp.add_argument("--skip-oauth-token", action="store_true")
     p_gcp.add_argument("--finish-setup", action="store_true")
     p_gcp.add_argument("--open-browser", action="store_true")
+    p_gcp.add_argument("--agent-oauth", action="store_true")
 
 
 def dispatch_gcp_command(
@@ -65,6 +66,7 @@ def dispatch_gcp_command(
         workspace_service=workspace_service,
         routine_service=routine_service,
         open_browser=bool(args.open_browser),
+        agent_oauth=bool(args.agent_oauth),
     )
     print(json.dumps(report.model_dump(mode="json"), indent=2, ensure_ascii=False))
     return 0

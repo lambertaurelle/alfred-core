@@ -266,7 +266,7 @@ class AgySessionManager:
         self, msg: EmailMessage, docs: list[KnowledgeDocument],
         user_addresses: frozenset[str] = frozenset(), calendar_context: str = "",
     ) -> tuple[InboxOutputType, str, str | None, CalendarTriageAction, str | None]:
-        """Classify an email inside project alfred-inbox using Orchestrator (Neon) model routing.
+        """Classify an email inside project alfred-inbox via Gemini 4 Hydrogen (High) routing.
 
         Args:
             msg: Normalized incoming Gmail message.

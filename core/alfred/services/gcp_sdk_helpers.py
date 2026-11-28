@@ -126,15 +126,21 @@ def validate_tar_members(tf: tarfile.TarFile, dest_root: Path) -> list[tarfile.T
     return members
 
 
-def validate_and_save_client_json(secrets_dir: Path, raw_json: str) -> Path:
+def validate_and_save_client_json(
+    secrets_dir: Path,
+    raw_json: str,
+    *,
+    target_name: str = "client_secrets.json",
+) -> Path:
     """Validate Desktop OAuth client JSON payload and save atomically with 0600 permissions.
 
     Args:
         secrets_dir: Target secrets directory (instance/secrets).
         raw_json: Raw pasted JSON string from Google Cloud Console.
+        target_name: Destination filename inside secrets_dir (default 'client_secrets.json').
 
     Returns:
-        Resolved Path to the written client_secrets.json file.
+        Resolved Path to the written OAuth client JSON file.
 
     Raises:
         ValueError: If JSON is malformed or missing non-empty client credentials.
@@ -155,7 +161,7 @@ def validate_and_save_client_json(secrets_dir: Path, raw_json: str) -> Path:
     )
     if not valid_creds:
         raise ValueError("OAuth JSON credentials require non-empty client_id and secret.")
-    target = secrets_dir / "client_secrets.json"
+    target = secrets_dir / target_name
     atomic_write_text(target, json.dumps(parsed, indent=2) + "\n")
     os.chmod(target, 0o600)
     return target
