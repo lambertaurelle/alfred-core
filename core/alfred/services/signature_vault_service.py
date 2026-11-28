@@ -9,7 +9,6 @@ import json
 import os
 import secrets
 import shutil
-import struct
 from pathlib import Path
 
 from pypdf import PdfReader, PdfWriter, Transformation
@@ -22,6 +21,12 @@ from alfred.domain.security_models import (
     SignatureTicketStatus,
 )
 from alfred.repositories.state_store import StateStore
+from alfred.services.png_stamp_decoder import (
+    PngStampDecodeError,
+    PngStampDecoder,
+    apply_white_background_removal,
+)
+from alfred.services.png_stamp_pdf import build_png_stamp_pdf
 
 FORBIDDEN_SIGNATURE_WORKSPACES: frozenset[str] = frozenset(
     {"inbox", "alfred-inbox", "mcp", "alfred-mcp"}
@@ -154,7 +159,17 @@ class SignatureVaultService:
             )
             raise PermissionError("Unsigned PDF SHA-256 changed after prepare-signature; aborting.")
 
-        stamp_bytes = self._load_vault_stamp_pdf_bytes()
+        try:
+            stamp_bytes = self._load_vault_stamp_pdf_bytes()
+        except PngStampDecodeError as exc:
+            self._log_audit(
+                request_id,
+                current_sha,
+                "DENY_INVALID_STAMP",
+                workspace,
+                str(exc),
+            )
+            raise
         out_path = Path(ticket.signed_output_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         self._merge_stamp_in_memory(current_bytes, stamp_bytes, ticket.rect, out_path)
@@ -221,7 +236,7 @@ class SignatureVaultService:
             )
 
     def _load_vault_stamp_pdf_bytes(self) -> bytes:
-        """Read signature.pdf / signature_stamp.pdf / signature.png from signature_vault/."""
+        """Read signature.pdf / signature_stamp.pdf / signature.png / signature_stamp.png."""
         for pdf_name in ("signature.pdf", "signature_stamp.pdf"):
             pdf_candidate = self._paths.signature_vault_dir / pdf_name
             if pdf_candidate.is_file():
@@ -236,17 +251,13 @@ class SignatureVaultService:
         )
 
     def _png_to_single_page_pdf_bytes(self, png_bytes: bytes) -> bytes:
-        """Convert PNG stamp dimensions into a valid 1-page PDF byte stream."""
-        width, height = 180, 60
-        if len(png_bytes) >= 24 and png_bytes[:8] == b"\x89PNG\r\n\x1a\n":
-            w_px, h_px = struct.unpack(">II", png_bytes[16:24])
-            if w_px > 0 and h_px > 0:
-                width, height = int(w_px), int(h_px)
-        writer = PdfWriter()
-        writer.add_blank_page(width=width, height=height)
-        buf = io.BytesIO()
-        writer.write(buf)
-        return buf.getvalue()
+        """Decode PNG stamp bytes, apply optional white knockout, and build a 1-page PDF."""
+        decoded = PngStampDecoder().decode(png_bytes)
+        processed = apply_white_background_removal(
+            decoded,
+            self._settings.security.signature_png_white_threshold,
+        )
+        return build_png_stamp_pdf(processed)
 
     def _merge_stamp_in_memory(
         self,

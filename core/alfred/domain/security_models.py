@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 def _utc_now_iso() -> str:
@@ -31,6 +31,33 @@ class SignaturePlacementRect(BaseModel):
     y: float = 72.0
     width: float = Field(default=160.0, gt=10.0)
     height: float = Field(default=56.0, gt=10.0)
+
+
+class DecodedPngImage(BaseModel):
+    """Normalized 8-bit color and optional alpha planes decoded from a PNG signature stamp."""
+
+    model_config = ConfigDict(frozen=True)
+
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    is_grayscale: bool
+    color_samples: bytes
+    alpha_samples: bytes | None = None
+
+    @model_validator(mode="after")
+    def _validate_sample_buffer_lengths(self) -> DecodedPngImage:
+        """Verify color and optional alpha byte planes match exact pixel dimensions."""
+        expected_pixels = self.width * self.height
+        expected_color_bytes = expected_pixels * (1 if self.is_grayscale else 3)
+        if len(self.color_samples) != expected_color_bytes:
+            raise ValueError(
+                f"color_samples length {len(self.color_samples)} != {expected_color_bytes}."
+            )
+        if self.alpha_samples is not None and len(self.alpha_samples) != expected_pixels:
+            raise ValueError(
+                f"alpha_samples length {len(self.alpha_samples)} != {expected_pixels}."
+            )
+        return self
 
 
 class SignatureConsentTicket(BaseModel):
