@@ -63,6 +63,9 @@ class RoutineExecutionState(BaseModel):
 
     completed_periods: dict[str, str] = Field(default_factory=dict)
     last_runs: dict[str, RoutineJobRun] = Field(default_factory=dict)
+    oauth_alert_active: bool = False
+    oauth_alert_session_id: str = ""
+    oauth_alert_triggered_at: str = ""
 
 
 class RoutineTickReport(BaseModel):

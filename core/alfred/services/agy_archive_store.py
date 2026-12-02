@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import sqlite3
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -196,6 +197,30 @@ class AgyArchiveStore:
                 self.purge_transient_conversation(cid)
                 purged.append(cid)
         return purged
+
+    def spawn_plan_session_with_retry(
+        self,
+        run_attempt_fn: Callable[[], str | None],
+        max_attempts: int = 2,
+    ) -> str | None:
+        """Execute a live Gate spawn callback with 0-step stub purging and bounded retry.
+
+        Args:
+            run_attempt_fn: Zero-argument callback returning a live conversation UUID or None.
+            max_attempts: Maximum spawn attempts before falling back (clamped >= 1).
+
+        Returns:
+            Live conversation UUID string on success, or None if all attempts fail.
+        """
+        attempts = max(1, int(max_attempts))
+        for _ in range(attempts):
+            before_ids = self.snapshot_summary_conversation_ids()
+            live_id = run_attempt_fn()
+            if live_id:
+                return live_id
+            if before_ids is not None:
+                self.purge_incomplete_stubs(exclude_ids=before_ids)
+        return None
 
     def _load_project_names(self) -> dict[str, str]:
         """Resolve project UUID -> human-readable project name/slug from projects JSON."""

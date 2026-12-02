@@ -18,6 +18,8 @@ from alfred.domain.workspace_mcp_models import (
 from alfred.repositories.json_repository import atomic_write_text
 from alfred.repositories.state_store import StateStore
 from alfred.services.gcp_bootstrap_service import GcpBootstrapService
+from alfred.services.gcp_sdk_helpers import read_client_project_id
+from alfred.services.routine_oauth_alert import GOOGLE_ROUTINE_JOBS, is_oauth_failure_details
 
 
 class OnboardingService:
@@ -84,7 +86,11 @@ class OnboardingService:
         is_live = any(
             (settings_exists, client_secrets_exists, token_exists, drive_indexed, knowledge_files)
         )
+        agent_mcp = self._inspect_agent_mcp_status()
+        agent_token_exists = bool(agent_mcp.get("agent_token_present", False))
         gcloud_status = GcpBootstrapService(self._paths, self._settings).inspect_gcloud()
+        project_id = gcloud_status.current_project or self._read_client_project_id()
+        oauth_health = self._inspect_oauth_health(token_exists, agent_token_exists)
         return {
             "mode": "LIVE_RERUN" if is_live else "FIRST_RUN",
             "settings_exists": settings_exists,
@@ -98,10 +104,11 @@ class OnboardingService:
             "knowledge_files": knowledge_files,
             "drive_indexed": drive_indexed,
             "mcp_configured": mcp_configured,
-            **self._inspect_agent_mcp_status(),
+            **agent_mcp,
             "gcloud_installed": gcloud_status.installed,
             "gcloud_account": gcloud_status.active_account,
-            "gcp_project_id": gcloud_status.current_project,
+            "gcp_project_id": project_id,
+            **oauth_health,
         }
 
     def render_oauth_guide(self, features: FeatureFlagsConfig | None = None) -> str:
@@ -126,13 +133,25 @@ class OnboardingService:
         scope_lines = "\n".join(f"- `{scope}`" for scope in scopes)
         secrets_dest = self._paths.secrets_dir / "client_secrets.json"
         agent_dest = self._paths.secrets_dir / "agent_client_secrets.json"
+        project_id = (
+            GcpBootstrapService(self._paths, self._settings).inspect_gcloud().current_project
+            or self._read_client_project_id()
+        )
+        q = f"?project={project_id}" if project_id else ""
         return (
             "# Google Cloud OAuth 2.0 Guide — Alfred Family Office\n\n"
             "## 1. Create or Select the Google Cloud Project\n"
             "- Open: [Create a GCP Project](https://console.cloud.google.com/projectcreate)\n\n"
             "## 2. Enable Only Required REST & Workspace MCP APIs (1-Click Links)\n"
             f"{api_lines or '- (No Google APIs enabled)'}\n\n"
-            "## 3. Configure Google Auth Platform & OAuth 2.0 Scopes\n"
+            "## 3. Configure Google Auth Platform, Audience & OAuth 2.0 Scopes\n"
+            "- Configure Audience & Publishing Status: "
+            f"[Google Auth Audience](https://console.cloud.google.com/auth/audience{q})\n"
+            "  - **Warning**: Apps kept in **Testing** mode suffer a **7-day** refresh token "
+            "expiration.\n"
+            "  - Click **Publish App** to switch Publishing Status to **In production** "
+            "(for single-user personal setups, leave the App Logo blank on Branding and skip "
+            "public verification during consent).\n"
             "- Configure scopes: "
             "[Google Auth Scopes](https://console.cloud.google.com/auth/scopes)\n"
             f"{scope_lines or '- (No OAuth scopes required)'}\n\n"
@@ -192,6 +211,54 @@ class OnboardingService:
         atomic_write_text(self._paths.settings_path, rendered)
         self._settings = updated_settings
         return self._paths.settings_path
+
+    def _read_client_project_id(self) -> str:
+        """Resolve validated GCP project_id from client OAuth JSON files safely."""
+        return read_client_project_id(self._paths.secrets_dir)
+
+    def _has_valid_token_payload(self, token_path: Path) -> bool:
+        """Return True when token_path parses as a JSON dict with a non-empty token field."""
+        if not token_path.is_file():
+            return False
+        try:
+            raw = json.loads(token_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(raw, dict):
+            return False
+        return any(
+            isinstance(raw.get(key), str) and bool(str(raw.get(key)).strip())
+            for key in ("token", "refresh_token")
+        )
+
+    def _inspect_oauth_health(
+        self, token_exists: bool, agent_token_exists: bool
+    ) -> dict[str, Any]:
+        """Inspect local OAuth2 token readability and routine errors without network calls."""
+        if not token_exists and not agent_token_exists:
+            return {
+                "oauth_healthy": False,
+                "oauth_error": "No Google OAuth2 token file found; run 'alfred auth-google'.",
+            }
+        has_valid_cred = (
+            self._has_valid_token_payload(self._paths.secrets_dir / "token.json")
+            or self._has_valid_token_payload(self._paths.secrets_dir / "agent_token.json")
+        )
+        if not has_valid_cred:
+            return {
+                "oauth_healthy": False,
+                "oauth_error": (
+                    "Google OAuth2 credential file is malformed or incomplete; "
+                    "re-run 'alfred auth-google'."
+                ),
+            }
+        last_runs = self._state_store.routines.load().last_runs
+        for job_name in sorted(GOOGLE_ROUTINE_JOBS):
+            run = last_runs.get(job_name)
+            if run is not None and run.status == "ERROR" and is_oauth_failure_details(run.details):
+                cleaned = " ".join(run.details.split())[:300]
+                return {"oauth_healthy": False, "oauth_error": cleaned}
+        return {"oauth_healthy": True, "oauth_error": ""}
 
     def _read_granted_scopes(self, token_file: Path) -> list[str]:
         """Extract only OAuth scope identifiers from token.json without exposing token secrets."""

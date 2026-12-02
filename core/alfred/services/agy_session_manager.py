@@ -482,15 +482,13 @@ class AgySessionManager:
         is_brain = force_orchestrator or self._settings.models.is_brain_workspace(
             self._resolve_role_hint(workspace)
         )
-        timeout_sec = 600 if is_brain else 180
-        before_ids = self._archive_store.snapshot_summary_conversation_ids()
-        completed = self._run_agy_command(
-            cmd, cwd=self.resolve_workspace_cwd(workspace), timeout=timeout_sec
-        )
-        live_id: str | None = None
-        if completed is not None and completed.returncode == 0:
-            parsed = parse_json_object(completed.stdout)
-            live_id = extract_conversation_id(parsed) if parsed is not None else None
-        if live_id is None and before_ids is not None:
-            self._archive_store.purge_incomplete_stubs(exclude_ids=before_ids)
-        return live_id
+        timeout_sec, cwd = (600 if is_brain else 180), self.resolve_workspace_cwd(workspace)
+
+        def _attempt() -> str | None:
+            """Execute one live agy plan spawn attempt and extract conversation UUID."""
+            res = self._run_agy_command(cmd, cwd=cwd, timeout=timeout_sec)
+            if res is None or res.returncode != 0:
+                return None
+            parsed = parse_json_object(res.stdout)
+            return extract_conversation_id(parsed) if parsed is not None else None
+        return self._archive_store.spawn_plan_session_with_retry(_attempt, max_attempts=2)

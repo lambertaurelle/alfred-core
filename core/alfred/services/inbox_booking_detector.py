@@ -46,12 +46,19 @@ _AUTOMATED_EXACT_LOCALS: frozenset[str] = frozenset(
         "alerts",
         "bounce",
         "bounces",
+        "confirmation-commande",
+        "order-confirmation",
+        "order-update",
+        "shipment-tracking",
+        "avisage",
     }
 )
 _AUTOMATED_LOCAL_RE = re.compile(
     r"(?:^|[._+-])(?:"
     r"no[._-]?reply\d*|do[._-]?not[._-]?reply\d*|ne[._-]?pas[._-]?repondre\d*|"
-    r"mailer[._-]?daemon|bounces?|notifications?|alerts?"
+    r"mailer[._-]?daemon|bounces?|notifications?|alerts?|"
+    r"confirmation[._-]?commande|order[._-]?(?:confirmation|update)|"
+    r"shipment[._-]?tracking|avisage[._-]?[a-z0-9._-]*"
     r")(?:$|[._+-])"
 )
 

@@ -50,6 +50,41 @@ def is_valid_project_id(project_id: str) -> bool:
     return bool(isinstance(project_id, str) and _PROJECT_ID_RE.fullmatch(project_id))
 
 
+def read_client_project_id(secrets_dir: Path) -> str:
+    """Read and validate project_id from OAuth client JSON files without exposing secrets.
+
+    Args:
+        secrets_dir: Directory containing OAuth2 client credential JSON files.
+
+    Returns:
+        Validated Google Cloud project ID string, or empty string if unavailable/invalid.
+    """
+    candidates = (
+        "client_secrets.json",
+        "client_secret.json",
+        "agent_client_secrets.json",
+        "agent_client_secret.json",
+    )
+    for name in candidates:
+        cfg_path = secrets_dir / name
+        if not cfg_path.is_file():
+            continue
+        try:
+            raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+        for section in ("installed", "web"):
+            block = raw.get(section)
+            if not isinstance(block, dict):
+                continue
+            pid = block.get("project_id")
+            if isinstance(pid, str) and is_valid_project_id(pid.strip()):
+                return pid.strip()
+    return ""
+
+
 def validate_sdk_download_url(url: str) -> str:
     """Verify the SDK archive URL strictly uses HTTPS on official dl.google.com path.
 

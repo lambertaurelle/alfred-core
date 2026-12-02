@@ -35,6 +35,7 @@ git clone https://github.com/<owner>/alfred-core.git ~/Alfred && cd ~/Alfred && 
 
 **2 quick browser steps guided by the `?project=<project_id>` URLs printed in your terminal:**
 1. **Google Auth Platform $\rightarrow$ Audience**: select *External* (or *Testing* if prompted), click **`+ Add users`** under **Test users**, add your Gmail address, and click **`Save`**.
+   - **Prevent 7-day token expiry**: under **Google Auth Platform $\rightarrow$ Audience**, click **`Publish App`** to switch to **In production** (leave **App Logo** blank on Branding and skip public verification for single-user personal use) so refresh tokens do not expire every 7 days in **Testing** mode.
 2. **Clients $\rightarrow$ `+ Create client`**: pick **`Desktop app`**, name it `Alfred`, click **`Create`**, then **`Download JSON`**.
 3. **Direct SSH Paste**: paste the downloaded JSON directly into the terminal (no `scp` needed; saved `0600` in `instance/secrets/`), then approve the OAuth URL from `alfred auth-google --no-browser`.
 - **Google Workspace MCP v1 (Standard Free Tier)**: `alfred bootstrap-gcp` also enables `*mcp.googleapis.com` APIs for agentic MCP v1 transport (`workspace_mcp.mode: auto`).
