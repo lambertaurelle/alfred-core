@@ -67,3 +67,41 @@ class CognitiveTriageDirectives(BaseModel):
     research_brief: list[str] = Field(default_factory=list)
     attachments_specified: bool = False
     attachments_to_save: list[AttachmentFilingTarget] = Field(default_factory=list)
+
+
+class MimeAttachmentPayload(BaseModel):
+    """Immutable in-memory binary payload attached to an outbound Gmail MIME message."""
+
+    model_config = ConfigDict(frozen=True)
+
+    filename: str
+    mime_type: str
+    data: bytes
+    drive_file_id: str = ""
+
+
+class DraftAttachmentSummary(BaseModel):
+    """Immutable metadata summary of a Google Drive file attached to a Gmail draft."""
+
+    model_config = ConfigDict(frozen=True)
+
+    drive_file_id: str
+    filename: str
+    mime_type: str
+    size_bytes: int
+
+
+class ComposedGmailDraftResult(BaseModel):
+    """Immutable result returned after composing a Gmail draft with optional Drive attachments."""
+
+    model_config = ConfigDict(frozen=True)
+
+    draft_id: str
+    message_id: str = ""
+    thread_id: str = ""
+    to: str
+    cc: list[str] = Field(default_factory=list)
+    subject: str
+    from_header: str = ""
+    attachments: list[DraftAttachmentSummary] = Field(default_factory=list)
+

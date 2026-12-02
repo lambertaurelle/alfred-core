@@ -3,14 +3,37 @@
 from __future__ import annotations
 
 import base64
+import re
+from collections.abc import Sequence
 from email.message import EmailMessage as MimeEmailMessage
 from typing import Any
 
+from alfred.domain.attachment_models import MimeAttachmentPayload
 from alfred.domain.models import EmailMessage
-from alfred.services.attachment_extractor import collect_message_mime_summary
+from alfred.services.attachment_extractor import (
+    collect_message_mime_summary,
+    sanitize_attachment_filename,
+)
 from alfred.services.email_security_service import extract_visible_html_text
 
 STRICT_IGNORED_GMAIL_LABELS = frozenset({"DRAFT", "SPAM", "TRASH"})
+_MIME_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9!#$&^_.+-]*$")
+
+
+def _assert_no_crlf(field_name: str, value: str) -> None:
+    """Raise ValueError when CR or LF control characters appear in a MIME header input."""
+    if "\r" in value or "\n" in value:
+        raise ValueError(f"Header injection (CR/LF) is forbidden in '{field_name}'.")
+
+
+def _split_mime_type(raw_mime: str) -> tuple[str, str]:
+    """Split a MIME content type into validated (maintype, subtype) or octet-stream fallback."""
+    base = raw_mime.strip().lower().split(";", 1)[0].strip()
+    if base.count("/") == 1:
+        maintype, subtype = base.split("/", 1)
+        if _MIME_TOKEN_RE.fullmatch(maintype) and _MIME_TOKEN_RE.fullmatch(subtype):
+            return (maintype, subtype)
+    return ("application", "octet-stream")
 
 
 def is_http_404(exc: BaseException) -> bool:
@@ -155,10 +178,60 @@ def encode_mime_message(
     Returns:
         URL-safe base64 encoded RFC 2822 message string.
     """
+    return encode_multipart_mime_message(
+        to_addr,
+        subject,
+        body_text,
+        in_reply_to=in_reply_to,
+        references=references,
+        from_addr=from_addr,
+    )
+
+
+def encode_multipart_mime_message(
+    to_addr: str,
+    subject: str,
+    body_text: str,
+    *,
+    cc_addrs: Sequence[str] = (),
+    in_reply_to: str = "",
+    references: str = "",
+    from_addr: str = "",
+    attachments: Sequence[MimeAttachmentPayload] = (),
+) -> str:
+    """Encode an RFC 2822 UTF-8 plain-text or multipart message into URL-safe base64.
+
+    Args:
+        to_addr: Primary recipient email address.
+        subject: Message subject line.
+        body_text: Plain-text UTF-8 email body.
+        cc_addrs: Optional sequence of Cc recipient email addresses.
+        in_reply_to: Optional RFC 2822 Message-ID of the parent email.
+        references: Optional RFC 2822 References header chain.
+        from_addr: Optional formatted From header address.
+        attachments: Optional sequence of MimeAttachmentPayload binary parts.
+
+    Returns:
+        URL-safe base64 encoded RFC 2822 message string.
+
+    Raises:
+        ValueError: When CR or LF header-injection characters appear in any header or filename.
+    """
+    _assert_no_crlf("from_addr", from_addr)
+    _assert_no_crlf("to_addr", to_addr)
+    _assert_no_crlf("subject", subject)
+    _assert_no_crlf("in_reply_to", in_reply_to)
+    _assert_no_crlf("references", references)
+    for raw_cc in cc_addrs:
+        _assert_no_crlf("cc_addrs", raw_cc)
+
     mime = MimeEmailMessage()
     if from_addr:
         mime["From"] = from_addr
     mime["To"] = to_addr
+    clean_cc = [addr.strip() for addr in cc_addrs if addr and addr.strip()]
+    if clean_cc:
+        mime["Cc"] = ", ".join(clean_cc)
     mime["Subject"] = subject
     if in_reply_to:
         mime["In-Reply-To"] = in_reply_to
@@ -166,6 +239,20 @@ def encode_mime_message(
     elif references:
         mime["References"] = references
     mime.set_content(body_text)
+
+    for idx, att in enumerate(attachments):
+        _assert_no_crlf("attachment.filename", att.filename)
+        _assert_no_crlf("attachment.mime_type", att.mime_type)
+        maintype, subtype = _split_mime_type(att.mime_type)
+        safe_name = sanitize_attachment_filename(
+            att.filename, index=idx, mime_type=f"{maintype}/{subtype}"
+        )
+        mime.add_attachment(
+            att.data,
+            maintype=maintype,
+            subtype=subtype,
+            filename=safe_name,
+        )
     return base64.urlsafe_b64encode(mime.as_bytes()).decode("ascii")
 
 
@@ -221,6 +308,7 @@ def rewrite_draft_from_header(client: Any, draft_id: str, eff_from: str) -> None
     import email
     import email.policy
 
+    _assert_no_crlf("from_addr", eff_from)
     try:
         draft_obj = client.users().drafts().get(userId="me", id=draft_id, format="raw").execute()
     except Exception:
@@ -242,7 +330,16 @@ def rewrite_draft_from_header(client: Any, draft_id: str, eff_from: str) -> None
         new_raw = base64.urlsafe_b64encode(parsed.as_bytes()).decode("ascii")
     elif isinstance(msg_obj.get("payload"), dict):
         pm = parse_raw_gmail_message(msg_obj)
-        new_raw = encode_mime_message(pm.recipient, pm.subject, pm.body_text, from_addr=eff_from)
+        cc_val = pm.headers.get("cc", "").strip()
+        new_raw = encode_multipart_mime_message(
+            pm.recipient,
+            pm.subject,
+            pm.body_text,
+            cc_addrs=[cc_val] if cc_val else (),
+            in_reply_to=pm.headers.get("in-reply-to", "").strip(),
+            references=pm.headers.get("references", "").strip(),
+            from_addr=eff_from,
+        )
     if new_raw:
         upd_msg: dict[str, Any] = {"raw": new_raw}
         if msg_obj.get("threadId"):

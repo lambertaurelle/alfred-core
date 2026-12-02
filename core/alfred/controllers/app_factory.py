@@ -14,6 +14,7 @@ from alfred.services.drive_governance_service import DriveGovernanceService
 from alfred.services.drive_service import DriveService
 from alfred.services.drive_watcher_service import DriveWatcherService
 from alfred.services.evolve_worktree_service import EvolveWorktreeService
+from alfred.services.gmail_draft_composer_service import GmailDraftComposerService
 from alfred.services.gmail_drive_bridge_service import GmailDriveBridgeService
 from alfred.services.gmail_service import GmailService
 from alfred.services.google_auth import GoogleOAuthService
@@ -146,8 +147,9 @@ def _assemble_controller(
     )
     onboarding = overrides.get("onboarding_service") or OnboardingService(paths, settings, store)
     signature = overrides.get("signature_service") or SignatureVaultService(paths, settings, store)
-    mcp = overrides.get("mcp_service") or McpBridgeService(
-        paths, settings, store, agy, knowledge
+    mcp = overrides.get("mcp_service") or McpBridgeService(paths, settings, store, agy, knowledge)
+    draft_composer = overrides.get("draft_composer") or GmailDraftComposerService(
+        settings, gmail, drive
     )
     return controller_cls(
         knowledge_service=knowledge, drive_service=drive, inbox_service=inbox,
@@ -157,7 +159,6 @@ def _assemble_controller(
         tasks_service=tasks, contacts_service=contacts, suite_service=suite,
         delegation_service=delegation, onboarding_service=onboarding,
         signature_service=signature, mcp_service=mcp, paths=paths,
-        attachment_bridge=overrides.get("attachment_bridge"),
-        drive_governance_service=drive_gov,
-        drive_watcher_service=drive_watcher,
+        attachment_bridge=overrides.get("attachment_bridge"), draft_composer=draft_composer,
+        drive_governance_service=drive_gov, drive_watcher_service=drive_watcher,
     )
