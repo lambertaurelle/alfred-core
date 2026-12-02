@@ -93,6 +93,17 @@ class DriveService:
             return self._state_store.acquire_drive_sync_lock()
         return nullcontext()
 
+    def assert_not_protected(self, file_id: str) -> None:
+        """Raise PermissionError when file_id or its local ancestors touch signature vault.
+
+        Args:
+            file_id: Google Drive file or folder identifier to inspect.
+
+        Raises:
+            PermissionError: If file_id or an ancestor is in protected_signature_drive_ids.
+        """
+        self._assert_not_protected(file_id)
+
     def _assert_not_protected(self, file_id: str) -> None:
         """Raise PermissionError when file_id or its local ancestors touch signature vault."""
         protected = set(self._settings.security.protected_signature_drive_ids)

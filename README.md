@@ -60,7 +60,7 @@ git clone https://github.com/<owner>/alfred-core.git ~/Alfred && cd ~/Alfred && 
 | Workspace | Role | Model | Execution After `Proceed` |
 | :--- | :--- | :--- | :--- |
 | `alfred-onboard` | Diagnostics, feature flags, OAuth2 & Drive taxonomy | `gemini-pro-orchestrator` | `plan-executor` (`Hydrogen`) |
-| `alfred-life` | Chief of Staff hub, multi-source studies & MCP bridge | `gemini-pro-orchestrator` | `plan-executor` (`Hydrogen`) |
+| `alfred-life` | Chief of Staff hub, multi-source studies, Drive-attached drafts & MCP bridge | `gemini-pro-orchestrator` | `plan-executor` (`Hydrogen`) |
 | `alfred-inbox` | Bilingual email triage, Drive attachments & `sendAs` drafts | `gemini-4-hydrogen-high` (`--effort high`) | `plan-executor` (`Hydrogen`) |
 | `alfred-calendar` | Multi-calendar `[HOLD]`s, bookings & FreeBusy lookup | `gemini-4-hydrogen-high` (`--effort high`) | `plan-executor` (`Hydrogen`) |
 | `alfred-tasks` | Google Tasks (RFC 3339) & Google Contacts | `gemini-4-hydrogen-high` (`--effort high`) | `plan-executor` (`Hydrogen`) |
@@ -70,6 +70,7 @@ git clone https://github.com/<owner>/alfred-core.git ~/Alfred && cd ~/Alfred && 
 ```bash
 .venv/bin/alfred status-onboarding --json
 .venv/bin/alfred scan-knowledge && .venv/bin/alfred poll-inbox --spawn-agy --cognitive-agy
+.venv/bin/alfred create-draft --to "<recipient>" [--cc "<cc>"] --subject "<subject>" --body "<body>" [--thread-id "<th_id>"] [--drive-file-id "<file_id>"]
 .venv/bin/alfred list-calendars && .venv/bin/alfred list-tasks
 .venv/bin/alfred install-routines && .venv/bin/alfred status-routines
 ```

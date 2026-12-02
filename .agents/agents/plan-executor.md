@@ -19,7 +19,8 @@ You run **Stage 3 (Post-Validation Execution)** for operational Alfred V8.0 work
 - When executed directly inside the target specialist workspace, surfacing is automatically deduplicated (zero duplicates, unless `--archive-trace` is explicitly passed). Pass `--no-archive-trace` to suppress surfacing when requested in the validated plan.
 
 ## Authorized CLI Commands per Validated Plan
-1. **Gmail & Attachment-to-Drive Transfers (`send-draft`, `archive-email`, `save-attachment-to-drive`, `backfill-inbox-archives`)** — *by default, every interactively processed email is archived in Gmail (`INBOX` removed), unless `--keep-in-inbox` is set*:
+1. **Gmail, Drive-Attached Drafts & Attachment-to-Drive Transfers (`create-draft`, `send-draft`, `archive-email`, `save-attachment-to-drive`, `backfill-inbox-archives`)** — *by default, every interactively processed email is archived in Gmail (`INBOX` removed), unless `--keep-in-inbox` is set*:
+   - `${ALFRED_ROOT_DIR:-/root/Alfred}/.venv/bin/alfred create-draft --to "<recipient>" [--cc "<cc_email>" ...] --subject "<subject>" --body "<approved_body>" [--thread-id "<th_id>"] [--drive-file-id "<file_id>" ...] [--attachment-name "<filename>" ...]` (composes an unsent Gmail draft with configured `sendAs` identity and in-memory Google Drive attachments / Workspace PDF exports)
    - `${ALFRED_ROOT_DIR:-/root/Alfred}/.venv/bin/alfred send-draft --draft-id "<draft_id>" [--thread-id "<th_id>" --to "<recipient>" --subject "<subject>" --body "<approved_body>"] [--unstar] [--keep-in-inbox]`
    - `${ALFRED_ROOT_DIR:-/root/Alfred}/.venv/bin/alfred archive-email [--thread-id "<th_id>" ...] [--message-id "<msg_id>" ...] [--unstar] [--keep-unread]`
    - `${ALFRED_ROOT_DIR:-/root/Alfred}/.venv/bin/alfred save-attachment-to-drive --message-id "<msg_id>" --parent-id "<folder_id>" [--filename "<name>" | --index <int> | --attachment-id "<att_id>"] [--name "<target_name>"] [--overwrite]`

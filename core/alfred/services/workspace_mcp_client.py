@@ -10,6 +10,8 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any
 
+from google.auth.exceptions import GoogleAuthError, RefreshError
+
 from alfred.domain.models import AlfredSettings
 from alfred.domain.workspace_mcp_models import WorkspaceMcpMode
 from alfred.services.google_auth import GoogleOAuthService
@@ -290,7 +292,7 @@ class WorkspaceMcpClient:
         url = self.resolve_endpoint(surface)
         try:
             token = self._oauth.load_mcp_access_token()
-        except RuntimeError as exc:
+        except (RuntimeError, RefreshError, GoogleAuthError) as exc:
             raise WorkspaceMcpTransportError(str(exc)) from exc
 
         key = surface.strip().lower()

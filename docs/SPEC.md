@@ -119,6 +119,7 @@ domain  <--  repositories  <--  services  <--  controllers  <--  main.py
 | `services` | `core/alfred/services/gcp_bootstrap_service.py` | Automated Google Cloud SDK bootstrap, project/API enablement, and OAuth2 onboarding. |
 | `services` | `core/alfred/services/gcp_sdk_helpers.py` | Pure validation and archive extraction helpers for Google Cloud SDK bootstrap. |
 | `services` | `core/alfred/services/gh_pr_publisher.py` | GitHub Pull Request publisher with automatic fork fallback on origin push 403. |
+| `services` | `core/alfred/services/gmail_draft_composer_service.py` | Service composing Gmail drafts with in-memory Google Drive attachments and vault guards. |
 | `services` | `core/alfred/services/gmail_drive_bridge_service.py` | Service bridge connecting Gmail MIME attachments, EmailSanitizer, and Google Drive. |
 | `services` | `core/alfred/services/gmail_mime_helpers.py` | Pure MIME parsing, base64url decoding, and RFC 2822 encoding helpers for Gmail. |
 | `services` | `core/alfred/services/gmail_service.py` | Gmail API v1 + Workspace MCP connector for history polling, drafts, and labels. |
@@ -147,7 +148,7 @@ domain  <--  repositories  <--  services  <--  controllers  <--  main.py
 | `services` | `core/alfred/services/workspace_mcp_suite_adapters.py` | Typed Calendar, Tasks, Contacts, Docs, & Sheets adapters for Google Workspace MCP v1. |
 | `services` | `core/alfred/services/workspace_service.py` | Provision and verify the 7 distinct Antigravity specialist projects for Alfred V8.0. |
 | `controllers` | `core/alfred/controllers/app_factory.py` | Dependency injection factory wiring Alfred V8.0 repositories, services, and CLI controller. |
-| `controllers` | `core/alfred/controllers/attachment_cli.py` | CLI subcommand registration and handlers for Gmail MIME attachments and Drive transfer. |
+| `controllers` | `core/alfred/controllers/attachment_cli.py` | CLI subcommand registration and handlers for Gmail MIME attachments, Drive transfer, & drafts. |
 | `controllers` | `core/alfred/controllers/calendar_cli.py` | CLI subcommand registration and handlers for alfred-calendar [HOLD]s, FreeBusy, and events. |
 | `controllers` | `core/alfred/controllers/cli_controller.py` | Command-line controller exposing Alfred V8.0 Family Office Chief of Staff workflows. |
 | `controllers` | `core/alfred/controllers/drive_cli.py` | CLI subcommands for non-destructive Google Drive governance and 2-speed watcher. |
@@ -172,6 +173,7 @@ domain  <--  repositories  <--  services  <--  controllers  <--  main.py
 | `confirm-event` | `--calendar`, `--summary`, `--from`, `--to`, `--attendee`, `--send-invites`, `--no-send-invites`, `--hold-event-id`, `--thread-id`, `--no-release-holds`, `--location`, `--description`, `--archive-trace`, `--no-archive-trace`, `--keep-in-inbox` | `core/alfred/controllers/calendar_cli.py` |
 | `create-contact` | `--given-name`, `--family-name`, `--email`, `--phone`, `--organization`, `--archive-trace`, `--no-archive-trace` | `core/alfred/controllers/tasks_cli.py` |
 | `create-doc` | `--title`, `--text`, `--archive-trace`, `--no-archive-trace` | `core/alfred/controllers/tasks_cli.py` |
+| `create-draft` | `--to`, `--cc`, `--subject`, `--body`, `--thread-id`, `--drive-file-id`, `--attachment-name` | `core/alfred/controllers/attachment_cli.py` |
 | `create-drive-folder` | `--name`, `--parent-id` | `core/alfred/controllers/drive_cli.py` |
 | `create-drive-shortcut` | `--target-id`, `--parent-id`, `--name` | `core/alfred/controllers/drive_cli.py` |
 | `create-event` | `--calendar`, `--summary`, `--from`, `--to`, `--hold`, `--attendee`, `--rrule`, `--no-send-invites`, `--location`, `--description`, `--thread-id`, `--message-id`, `--archive-trace`, `--no-archive-trace` | `core/alfred/controllers/calendar_cli.py` |

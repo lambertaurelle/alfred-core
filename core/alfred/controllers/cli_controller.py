@@ -12,8 +12,8 @@ from typing import Any
 from alfred.controllers.app_factory import build_cli_controller
 from alfred.controllers.attachment_cli import (
     ATTACHMENT_COMMANDS,
-    dispatch_attachment_command,
     register_attachment_parsers,
+    resolve_and_dispatch_attachment,
 )
 from alfred.controllers.calendar_cli import (
     dispatch_calendar_command,
@@ -68,6 +68,7 @@ from alfred.services.drive_governance_service import DriveGovernanceService
 from alfred.services.drive_service import DriveService
 from alfred.services.drive_watcher_service import DriveWatcherService
 from alfred.services.evolve_worktree_service import EvolveWorktreeService
+from alfred.services.gmail_draft_composer_service import GmailDraftComposerService
 from alfred.services.gmail_drive_bridge_service import GmailDriveBridgeService
 from alfred.services.gmail_service import GmailService
 from alfred.services.google_auth import GoogleOAuthService
@@ -118,6 +119,7 @@ class CliController:
         attachment_bridge: GmailDriveBridgeService | None = None,
         drive_governance_service: DriveGovernanceService | None = None,
         drive_watcher_service: DriveWatcherService | None = None,
+        draft_composer: GmailDraftComposerService | None = None,
     ) -> None:
         """Initialize the V8 CLI controller with injected domain services.
 
@@ -146,6 +148,7 @@ class CliController:
             attachment_bridge: Optional GmailDriveBridgeService for attachment CLI commands.
             drive_governance_service: Optional non-destructive DriveGovernanceService.
             drive_watcher_service: Optional 2-speed DriveWatcherService.
+            draft_composer: Optional GmailDraftComposerService for create-draft CLI subcommand.
         """
         self._knowledge = knowledge_service
         self._drive = drive_service
@@ -171,6 +174,7 @@ class CliController:
         self._attachment_bridge = attachment_bridge
         self._drive_governance = drive_governance_service
         self._drive_watcher = drive_watcher_service
+        self._draft_composer = draft_composer
 
     def run(self, argv: list[str]) -> int:
         """Parse CLI arguments and execute the requested Alfred V8 workflow.
@@ -196,12 +200,10 @@ class CliController:
                 cmd, self._tasks, self._contacts, self._suite, self._settings, args, self._agy
             )
         if cmd in ATTACHMENT_COMMANDS:
-            bridge = self._attachment_bridge or (
-                GmailDriveBridgeService(self._settings, self._store, self._gmail, self._drive)
-                if self._gmail is not None
-                else None
+            return resolve_and_dispatch_attachment(
+                cmd, self._attachment_bridge, self._draft_composer,
+                self._settings, self._store, self._gmail, self._drive, args,
             )
-            return dispatch_attachment_command(cmd, bridge, self._settings, args)
         if cmd in DRIVE_GOVERNANCE_COMMANDS:
             return self._dispatch_drive_governance(cmd, args)
         if cmd in ONBOARDING_AND_BRIDGE_COMMANDS:
