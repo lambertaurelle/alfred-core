@@ -236,6 +236,14 @@ class GmailService:
             )
             return str(created["id"])
 
+        needs_rest = bool(
+            from_addr.strip()
+            or self._settings.identity.format_from_header()
+            or in_reply_to.strip()
+            or references.strip()
+        )
+        if needs_rest:
+            return _rest()
         return self._call_with_mcp(
             lambda mcp: mcp_adapters.create_draft(mcp, thread_id, to_addr, subject, body_text),
             _rest,
@@ -274,6 +282,14 @@ class GmailService:
             )
             return str(res.execute()["id"])
 
+        needs_rest = bool(
+            from_addr.strip()
+            or self._settings.identity.format_from_header()
+            or in_reply_to.strip()
+            or references.strip()
+        )
+        if needs_rest:
+            return _rest()
         return self._call_with_mcp(
             lambda mcp: mcp_adapters.update_draft(
                 mcp, draft_id, thread_id, to_addr, subject, body_text

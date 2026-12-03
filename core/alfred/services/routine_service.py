@@ -32,6 +32,7 @@ from alfred.services.drive_watcher_service import DriveWatcherService
 from alfred.services.extension_loader import ExtensionLoaderService
 from alfred.services.inbox_triage_service import InboxTriageService
 from alfred.services.knowledge_service import KnowledgeService
+from alfred.services.routine_oauth_alert import reconcile_routine_oauth_alert
 from alfred.services.systemd_unit_renderer import (
     compute_stale_systemd_specs,
     render_alfred_systemd_units,
@@ -116,8 +117,17 @@ class RoutineService:
                 jobs.append(
                     self._run_guarded("instance_drive_backup", self._job_instance_drive_backup)
                 )
-            jobs.append(self._run_guarded("agy_ui_sync", self._job_agy_ui_sync))
             self._record_job_runs(jobs)
+            reconcile_routine_oauth_alert(
+                state_store=self._store,
+                agy_manager=self._agy,
+                jobs=jobs,
+                paths=self._paths,
+                settings=self._settings,
+            )
+            ui_job = self._run_guarded("agy_ui_sync", self._job_agy_ui_sync)
+            jobs.append(ui_job)
+            self._record_job_runs([ui_job])
             return RoutineTickReport(scope=scope, jobs=jobs)
 
     def render_systemd_units(self) -> dict[str, str]:

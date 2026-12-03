@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from google.auth.exceptions import RefreshError
+
 from alfred.domain.models import AlfredPaths, AlfredSettings
 from alfred.domain.workspace_mcp_models import WorkspaceMcpMode
 from alfred.repositories.json_repository import atomic_write_text
@@ -56,7 +58,7 @@ class GoogleOAuthService:
         return self.has_agent_token()
 
     def load_credentials(self, agent: bool = False) -> Any:
-        """Load OAuth2 credentials from token.json or agent_token.json and refresh when expired.
+        """Load OAuth2 credentials from primary or agent token JSON with cross-token failover.
 
         Args:
             agent: When True, load and refresh dedicated agent credentials instead of primary.
@@ -65,8 +67,16 @@ class GoogleOAuthService:
             Valid google.oauth2.credentials.Credentials object.
 
         Raises:
-            RuntimeError: If the target token file is missing or expired without refresh_token.
+            RuntimeError: If primary and failover credentials fail or lack required scopes.
+            RefreshError: If primary token refresh fails and failover cannot recover.
         """
+        try:
+            return self._load_single_credentials(agent=agent)
+        except (RuntimeError, RefreshError) as primary_exc:
+            return self._failover_credentials(target_agent=agent, primary_exc=primary_exc)
+
+    def _load_single_credentials(self, agent: bool = False) -> Any:
+        """Load and refresh a single OAuth2 token file without cross-token failover."""
         token_name = "agent_token.json" if agent else "token.json"
         auth_cmd = "alfred auth-google --agent" if agent else "alfred auth-google"
         client_hint = "agent_client_secrets.json" if agent else "client_secrets.json"
@@ -76,13 +86,20 @@ class GoogleOAuthService:
                 f"Google OAuth2 {token_name} is missing; run '{auth_cmd}' after placing "
                 f"{client_hint} inside instance/secrets/."
             )
+        if self._read_json_dict(token_file) is None:
+            raise RuntimeError(
+                f"Malformed Google OAuth2 {token_name}: expected JSON object; re-run '{auth_cmd}'."
+            )
         from google.oauth2.credentials import Credentials
 
         creds_cls: Any = Credentials
-        creds = creds_cls.from_authorized_user_file(
-            str(token_file),
-            scopes=self._settings.oauth_scopes,
-        )
+        try:
+            creds = creds_cls.from_authorized_user_file(
+                str(token_file),
+                scopes=self._settings.oauth_scopes,
+            )
+        except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"Malformed Google OAuth2 {token_name}: {exc}") from exc
         if not creds.valid:
             if creds.expired and creds.refresh_token:
                 from google.auth.transport.requests import Request
@@ -95,6 +112,112 @@ class GoogleOAuthService:
                     f"re-run '{auth_cmd}'."
                 )
         return creds
+
+    def _failover_credentials(self, target_agent: bool, primary_exc: BaseException) -> Any:
+        """Attempt failover to the alternate OAuth token after verifying scopes and healing."""
+        alt_agent = not target_agent
+        try:
+            alt_creds = self._load_single_credentials(agent=alt_agent)
+        except (RuntimeError, RefreshError):
+            raise primary_exc from None
+        target_name = "agent_token.json" if target_agent else "token.json"
+        alt_name = "agent_token.json" if alt_agent else "token.json"
+        target_file = self._paths.secrets_dir / target_name
+        alt_file = self._paths.secrets_dir / alt_name
+        if not self._alternate_covers_required_scopes(alt_file, alt_creds):
+            raise primary_exc from None
+        if self._can_self_heal_target(target_file, alt_file, target_agent):
+            self._write_secret_file(target_file, str(alt_creds.to_json()))
+        return alt_creds
+
+    def _alternate_covers_required_scopes(self, alt_file: Path, alt_creds: Any) -> bool:
+        """Return True when alternate token JSON and Credentials cover all required scopes."""
+        required_scopes = set(self._settings.oauth_scopes)
+        alt_raw = self._read_json_dict(alt_file)
+        raw_mem = getattr(alt_creds, "scopes", None)
+        mem_scopes = (
+            {str(s).strip() for s in raw_mem if str(s).strip()}
+            if isinstance(raw_mem, (list, tuple, set, frozenset))
+            else None
+        )
+        if alt_raw is not None and ("scopes" in alt_raw or "scope" in alt_raw):
+            raw_scopes = self._extract_raw_scopes(alt_raw)
+            if not required_scopes.issubset(raw_scopes):
+                return False
+        elif required_scopes and (mem_scopes is None or not required_scopes.issubset(mem_scopes)):
+            return False
+        if mem_scopes:
+            return required_scopes.issubset(mem_scopes)
+        return True
+
+    def _extract_raw_scopes(self, raw: dict[str, Any]) -> set[str]:
+        """Parse OAuth scope strings from raw JSON 'scopes' list or 'scope' string."""
+        raw_list = raw.get("scopes")
+        if isinstance(raw_list, list):
+            return {str(s).strip() for s in raw_list if str(s).strip()}
+        if isinstance(raw_list, str) and raw_list.strip():
+            return {part for part in raw_list.split() if part}
+        scope_str = raw.get("scope")
+        if isinstance(scope_str, str) and scope_str.strip():
+            return {part for part in scope_str.split() if part}
+        return set()
+
+    def _can_self_heal_target(
+        self, target_file: Path, alt_file: Path, target_agent: bool
+    ) -> bool:
+        """Return True only when alternate token shares the target OAuth2 client identity."""
+        alt_cid, alt_csec = self._extract_client_pair(self._read_json_dict(alt_file))
+        if not alt_cid or not alt_csec:
+            return False
+        target_raw = self._read_json_dict(target_file) if target_file.exists() else None
+        if target_raw is not None:
+            t_cid, t_csec = self._extract_client_pair(target_raw)
+            if t_cid or t_csec:
+                return (t_cid, t_csec) == (alt_cid, alt_csec)
+        candidates = (
+            ("agent_client_secrets.json", "agent_client_secret.json")
+            if target_agent
+            else ("client_secrets.json", "client_secret.json")
+        )
+        for name in candidates:
+            cfg_path = self._paths.secrets_dir / name
+            if cfg_path.is_file():
+                cfg_cid, cfg_csec = self._read_client_config_pair(cfg_path)
+                return bool(
+                    cfg_cid and cfg_csec and (cfg_cid, cfg_csec) == (alt_cid, alt_csec)
+                )
+        return not (target_agent and self.has_agent_oauth_client())
+
+    def _read_json_dict(self, path: Path) -> dict[str, Any] | None:
+        """Read and parse path as a JSON object dict, returning None on errors or non-dicts."""
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return raw if isinstance(raw, dict) else None
+
+    def _extract_client_pair(self, raw: dict[str, Any] | None) -> tuple[str, str]:
+        """Extract stripped (client_id, client_secret) strings from a JSON dict."""
+        if not isinstance(raw, dict):
+            return "", ""
+        raw_cid = raw.get("client_id")
+        raw_csec = raw.get("client_secret")
+        cid = raw_cid.strip() if isinstance(raw_cid, str) else ""
+        csec = raw_csec.strip() if isinstance(raw_csec, str) else ""
+        return cid, csec
+
+    def _read_client_config_pair(self, cfg_path: Path) -> tuple[str, str]:
+        """Extract (client_id, client_secret) from installed/web block in a client JSON file."""
+        raw = self._read_json_dict(cfg_path)
+        if raw is None:
+            return "", ""
+        for section in ("installed", "web"):
+            block = raw.get(section)
+            if isinstance(block, dict):
+                cid, csec = self._extract_client_pair(block)
+                if cid or csec:
+                    return cid, csec
+        return "", ""
 
     def load_mcp_access_token(self) -> str:
         """Load an active OAuth2 bearer access token for Google Workspace MCP HTTP calls.

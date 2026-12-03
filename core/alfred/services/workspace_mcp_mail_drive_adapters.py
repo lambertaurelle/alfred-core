@@ -3,12 +3,33 @@
 from __future__ import annotations
 
 import base64
+from email.utils import parseaddr
 from typing import Any
 
 from alfred.domain.drive_watcher_models import DriveGovernanceActionType, DriveMutationResult
 from alfred.domain.models import EmailMessage
 from alfred.services.drive_extract_helpers import FOLDER_MIME, escape_drive_query_literal
 from alfred.services.gmail_mime_helpers import html_to_plain_text, parse_raw_gmail_message
+
+
+def _reject_crlf(value: str, field_name: str) -> str:
+    """Reject CR/LF header injection characters in Workspace MCP string fields."""
+    if "\r" in value or "\n" in value:
+        raise ValueError(f"Invalid {field_name}: CR/LF characters are forbidden.")
+    return value
+
+
+def _extract_clean_mcp_email(raw_addr: str) -> str:
+    """Extract and validate a clean email address before sending Workspace MCP calls."""
+    _reject_crlf(raw_addr, "recipient")
+    _, addr = parseaddr(raw_addr.strip())
+    cleaned = addr.strip()
+    if not cleaned or "@" not in cleaned or any(ch.isspace() for ch in cleaned):
+        raise ValueError(f"Invalid email recipient address: {raw_addr!r}")
+    local, _, domain = cleaned.partition("@")
+    if not local or not domain:
+        raise ValueError(f"Invalid email recipient address: {raw_addr!r}")
+    return cleaned
 
 
 def _format_recipients(raw_val: Any) -> str:
@@ -82,7 +103,8 @@ def search_threads(client: Any, query: str, max_results: int = 10) -> list[Email
         List of normalized EmailMessage items.
     """
     limit = max(1, int(max_results))
-    resp = client.call_tool("gmail", "search_threads", {"query": query, "maxResults": limit})
+    page_size = min(limit, 50)
+    resp = client.call_tool("gmail", "search_threads", {"query": query, "pageSize": page_size})
     threads = resp.get("threads", []) if isinstance(resp, dict) else []
     results: list[EmailMessage] = []
     for stub in threads:
@@ -140,22 +162,28 @@ def create_draft(
     to_addr: str,
     subject: str,
     body_text: str,
+    reply_to_message_id: str = "",
 ) -> str:
     """Create a Gmail draft reply via gmailmcp create_draft.
 
     Args:
         client: WorkspaceMcpClient instance.
-        thread_id: Target Gmail thread identifier.
+        thread_id: Target Gmail thread identifier (retained for signature compatibility).
         to_addr: Primary recipient email address.
         subject: Draft subject line.
         body_text: Plain-text draft body.
+        reply_to_message_id: Optional Gmail message ID being replied to (replyToMessageId).
 
     Returns:
         Created Gmail draft identifier.
     """
-    args: dict[str, Any] = {"to": [to_addr], "subject": subject, "body": body_text}
-    if thread_id:
-        args["threadId"] = thread_id
+    _ = thread_id
+    clean_to = _extract_clean_mcp_email(to_addr)
+    _reject_crlf(subject, "subject")
+    clean_reply_to = _reject_crlf(reply_to_message_id, "reply_to_message_id").strip()
+    args: dict[str, Any] = {"to": [clean_to], "subject": subject, "body": body_text}
+    if clean_reply_to:
+        args["replyToMessageId"] = clean_reply_to
     resp = client.call_tool("gmail", "create_draft", args)
     return str(resp["id"])
 
@@ -173,7 +201,7 @@ def update_draft(
     Args:
         client: WorkspaceMcpClient instance.
         draft_id: Existing Gmail draft identifier.
-        thread_id: Associated Gmail thread identifier.
+        thread_id: Associated Gmail thread identifier (retained for signature compatibility).
         to_addr: Recipient email address.
         subject: Updated subject line.
         body_text: Revised plain-text body.
@@ -181,14 +209,15 @@ def update_draft(
     Returns:
         Updated Gmail draft identifier.
     """
+    _ = thread_id
+    clean_to = _extract_clean_mcp_email(to_addr)
+    _reject_crlf(subject, "subject")
     args: dict[str, Any] = {
         "draftId": draft_id,
-        "to": [to_addr],
+        "to": [clean_to],
         "subject": subject,
         "body": body_text,
     }
-    if thread_id:
-        args["threadId"] = thread_id
     resp = client.call_tool("gmail", "update_draft", args)
     return str(resp.get("id") or draft_id)
 
@@ -351,7 +380,7 @@ def backup_markdown_to_drive(
         client.call_tool(
             "drive",
             "upload_file_revision",
-            {"fileId": target_id, "content": content, "contentMimeType": "text/markdown"},
+            {"fileId": target_id, "textContent": content, "contentMimeType": "text/markdown"},
         )
         return target_id
     created = client.call_tool(
