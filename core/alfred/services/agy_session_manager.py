@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
-import shutil
 import subprocess
 import uuid
 from collections.abc import Callable
@@ -31,10 +29,12 @@ from alfred.services.agy_archive_store import (
     is_error_envelope,
     parse_calendar_action,
     parse_json_object,
+    resolve_safe_agy_data_dir,
     sanitize_annotation_title,
     unwrap_triage_payload,
 )
 from alfred.services.agy_daemon_sync import AgyDaemonSyncService
+from alfred.services.agy_housekeeping_helpers import resolve_agy_binary_path
 from alfred.services.agy_triage_parser import parse_triage_directives
 
 
@@ -67,7 +67,7 @@ class AgySessionManager:
         self._archive_hook = archive_hook
         self._runner_fn = runner_fn
         self._agy_locator_fn = agy_locator_fn
-        self._agy_data_dir = antigravity_data_dir or (Path.home() / ".gemini" / "antigravity-cli")
+        self._agy_data_dir = resolve_safe_agy_data_dir(paths, antigravity_data_dir)
         self._archive_store = AgyArchiveStore(self._agy_data_dir)
         self._daemon_sync = AgyDaemonSyncService(
             state_dir=self._paths.state_dir, agy_data_dir=self._agy_data_dir,
@@ -408,20 +408,7 @@ class AgySessionManager:
         """Resolve an executable agy CLI binary via override, PATH, or ~/.local/bin/agy."""
         if self._agy_locator_fn is not None:
             return self._agy_locator_fn()
-        configured = self._settings.agy_binary.strip()
-        if not configured:
-            return None
-        which_hit = shutil.which(configured)
-        if which_hit:
-            return which_hit
-        if "/" in configured:
-            cand = Path(configured)
-            return str(cand) if cand.is_file() and os.access(cand, os.X_OK) else None
-        if configured == "agy":
-            default_bin = Path.home() / ".local" / "bin" / "agy"
-            if default_bin.is_file() and os.access(default_bin, os.X_OK):
-                return str(default_bin)
-        return None
+        return resolve_agy_binary_path(self._settings.agy_binary, self._runner_fn is not None)
 
     def _run_agy_command(
         self, cmd: list[str], cwd: Path | None = None, timeout: int = 180

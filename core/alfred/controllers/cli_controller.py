@@ -15,6 +15,11 @@ from alfred.controllers.attachment_cli import (
     register_attachment_parsers,
     resolve_and_dispatch_attachment,
 )
+from alfred.controllers.auth_cli import (
+    AUTH_COMMANDS,
+    dispatch_auth_command,
+    register_auth_parsers,
+)
 from alfred.controllers.calendar_cli import (
     dispatch_calendar_command,
     print_skipped_disabled,
@@ -57,6 +62,7 @@ from alfred.repositories.state_store import StateStore
 from alfred.services.agy_daemon_sync import DaemonSyncStatus
 from alfred.services.agy_housekeeping_service import AgyHousekeepingService
 from alfred.services.agy_session_manager import AgySessionManager
+from alfred.services.auth_broker_service import AuthBrokerService
 from alfred.services.delegation_service import DelegationService
 from alfred.services.drive_governance_service import DriveGovernanceService
 from alfred.services.drive_service import DriveService
@@ -115,6 +121,7 @@ class CliController:
         drive_watcher_service: DriveWatcherService | None = None,
         draft_composer: GmailDraftComposerService | None = None,
         housekeeping_service: AgyHousekeepingService | None = None,
+        auth_broker: AuthBrokerService | None = None,
     ) -> None:
         """Initialize the V8 CLI controller with injected domain services.
 
@@ -145,6 +152,7 @@ class CliController:
             drive_watcher_service: Optional 2-speed DriveWatcherService.
             draft_composer: Optional GmailDraftComposerService for create-draft CLI subcommand.
             housekeeping_service: Optional AgyHousekeepingService for housekeeping CLI subcommand.
+            auth_broker: Optional AuthBrokerService for OAuth diagnostics & alert envelopes.
         """
         self._knowledge = knowledge_service
         self._drive = drive_service
@@ -172,6 +180,7 @@ class CliController:
         self._drive_watcher = drive_watcher_service
         self._draft_composer = draft_composer
         self._housekeeping = housekeeping_service
+        self._auth_broker = auth_broker
 
     def run(self, argv: list[str]) -> int:
         """Parse CLI arguments and execute the requested Alfred V8 workflow.
@@ -181,9 +190,21 @@ class CliController:
         """
         args = self._build_parser().parse_args(argv)
         cmd = str(args.command)
+        try:
+            return self._dispatch_command(cmd, args)
+        except Exception as exc:
+            if cmd != "auth-google":
+                broker = self._resolve_auth_broker()
+                if broker.is_oauth_exception(exc):
+                    envelope = broker.build_failure_envelope(exc, command=cmd)
+                    print(envelope.model_dump_json(), file=sys.stderr)
+            raise
+
+    def _dispatch_command(self, cmd: str, args: argparse.Namespace) -> int:
+        """Route a parsed CLI subcommand to its modular controller dispatcher."""
         skip_tpl_cmds = {
             "status-onboarding", "oauth-guide", "apply-onboarding",
-            "auth-google", "bootstrap-gcp", "sync-spec",
+            "auth-google", "auth-status", "bootstrap-gcp", "sync-spec",
         }
         if cmd not in skip_tpl_cmds:
             self._knowledge.bootstrap_templates_if_empty()
@@ -214,6 +235,11 @@ class CliController:
                 self._paths, self._settings, self._oauth,
                 self._workspaces, self._routines, args,
             )
+        if cmd in AUTH_COMMANDS:
+            return dispatch_auth_command(
+                cmd, self._oauth, self._auth_broker, self._paths,
+                self._settings, self._store, args,
+            )
         if cmd in ROUTINE_AND_GMAIL_COMMANDS:
             return dispatch_routine_and_gmail_command(
                 cmd, self._gmail, self._inbox, self._routines, self._housekeeping,
@@ -221,6 +247,14 @@ class CliController:
             )
         handler = self._core_handlers().get(cmd)
         return handler(args) if handler is not None else 1
+
+    def _resolve_auth_broker(self) -> AuthBrokerService:
+        """Return injected AuthBrokerService or instantiate a fallback broker safely."""
+        if self._auth_broker is not None:
+            return self._auth_broker
+        paths = self._paths or AlfredPaths.from_env()
+        real_oauth = self._oauth if isinstance(self._oauth, GoogleOAuthService) else None
+        return AuthBrokerService(paths, self._settings, self._store, oauth_service=real_oauth)
 
     def _dispatch_drive_governance(self, cmd: str, args: argparse.Namespace) -> int:
         """Ensure lazy DriveGovernanceService and DriveWatcherService exist and dispatch."""
@@ -250,9 +284,8 @@ class CliController:
         )
 
     def _core_handlers(self) -> dict[str, Callable[[argparse.Namespace], int]]:
-        """Return handlers for auth, workspaces, knowledge, drive, inbox, routines, & evolve."""
+        """Return handlers for workspaces, knowledge, drive, & inbox."""
         return {
-            "auth-google": self._handle_auth_google,
             "init-workspaces": lambda a: self._handle_init_workspaces(bool(a.prune_legacy)),
             "scan-knowledge": lambda a: self._handle_scan_knowledge(str(a.query)),
             "load-knowledge": lambda a: self._handle_load_knowledge(str(a.doc)),
@@ -269,18 +302,12 @@ class CliController:
         parser = argparse.ArgumentParser(prog="alfred", description="Alfred V8.0 Family Office CLI")
         sub = parser.add_subparsers(dest="command", required=True)
 
-        p_auth = sub.add_parser("auth-google")
-        p_auth.add_argument("--port", type=int, default=0)
-        p_auth.add_argument("--no-browser", action="store_true")
-        p_auth.add_argument("--print-url", action="store_true")
-        p_auth.add_argument("--redirect-url", default="")
-        p_auth.add_argument("--agent", action="store_true")
-
         p_ws = sub.add_parser("init-workspaces")
         p_ws.add_argument("--prune-legacy", action="store_true")
 
         self._register_knowledge_and_drive_parsers(sub)
         self._register_inbox_parsers(sub)
+        register_auth_parsers(sub)
         register_evolve_parsers(sub)
         register_gcp_parsers(sub)
         register_calendar_parsers(sub)
@@ -349,49 +376,6 @@ class CliController:
             sync_res = self._agy.daemon_sync.sync_if_needed()
             if sync_res.status == DaemonSyncStatus.DEFERRED_ACTIVE_TURN:
                 self._agy.daemon_sync.spawn_deferred_sync_worker()
-
-    def _handle_auth_google(self, args: argparse.Namespace) -> int:
-        """Execute interactive, print-url, or redirect-url OAuth2 consent flow."""
-        if self._oauth is None:
-            raise RuntimeError("GoogleOAuthService is not wired on CliController.")
-        port = int(args.port)
-        print_url = bool(args.print_url)
-        redirect_url = str(args.redirect_url).strip()
-        agent = bool(args.agent)
-        if print_url and redirect_url:
-            raise ValueError("Cannot pass both --print-url and --redirect-url simultaneously.")
-        if print_url:
-            eff_port = port if port > 0 else 8085
-            auth_url = (
-                self._oauth.start_headless_auth(port=eff_port, agent=True)
-                if agent
-                else self._oauth.start_headless_auth(port=eff_port)
-            )
-            payload = {
-                "auth_url": auth_url,
-                "redirect_uri": f"http://localhost:{eff_port}/",
-                "status": "PENDING_CODE",
-            }
-            print(json.dumps(payload, indent=2))
-            return 0
-        if redirect_url:
-            token_path = (
-                self._oauth.complete_headless_auth(redirect_url, agent=True)
-                if agent
-                else self._oauth.complete_headless_auth(redirect_url)
-            )
-            print(json.dumps({"token_path": str(token_path), "status": "OK"}, indent=2))
-            return 0
-        open_browser = not bool(args.no_browser)
-        token_path = (
-            self._oauth.bootstrap_interactive_token(
-                port=port, open_browser=open_browser, agent=True
-            )
-            if agent
-            else self._oauth.bootstrap_interactive_token(port=port, open_browser=open_browser)
-        )
-        print(json.dumps({"token_path": str(token_path), "status": "OK"}, indent=2))
-        return 0
 
     def _handle_scan_knowledge(self, query: str) -> int:
         """Print Tier-1 YAML frontmatters matching query or all frontmatters."""

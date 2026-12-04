@@ -8,6 +8,7 @@ from alfred.domain.models import AlfredPaths, AlfredSettings
 from alfred.repositories.state_store import StateStore
 from alfred.services.agy_housekeeping_service import AgyHousekeepingService
 from alfred.services.agy_session_manager import AgySessionManager
+from alfred.services.auth_broker_service import AuthBrokerService
 from alfred.services.calendar_service import CalendarService
 from alfred.services.contacts_service import ContactsService
 from alfred.services.delegation_service import DelegationService
@@ -146,6 +147,9 @@ def _assemble_controller(
     onboarding = overrides.get("onboarding_service") or OnboardingService(paths, settings, store)
     signature = overrides.get("signature_service") or SignatureVaultService(paths, settings, store)
     mcp = overrides.get("mcp_service") or McpBridgeService(paths, settings, store, agy, knowledge)
+    auth_broker = overrides.get("auth_broker") or AuthBrokerService(
+        paths, settings, store, oauth_service=oauth
+    )
     return controller_cls(
         knowledge_service=knowledge, drive_service=drive, inbox_service=inbox,
         calendar_service=calendar, evolve_service=evolve, state_store=store,
@@ -156,5 +160,5 @@ def _assemble_controller(
         signature_service=signature, mcp_service=mcp, paths=paths,
         attachment_bridge=overrides.get("attachment_bridge"), draft_composer=draft_composer,
         drive_governance_service=drive_gov, drive_watcher_service=drive_watcher,
-        housekeeping_service=housekeeping,
+        housekeeping_service=housekeeping, auth_broker=auth_broker,
     )

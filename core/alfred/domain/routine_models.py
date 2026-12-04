@@ -117,6 +117,8 @@ class RoutineExecutionState(BaseModel):
     oauth_alert_active: bool = False
     oauth_alert_session_id: str = ""
     oauth_alert_triggered_at: str = ""
+    oauth_alert_workspace: str = ""
+    oauth_alert_sessions: dict[str, str] = Field(default_factory=dict)
 
 
 class RoutineTickReport(BaseModel):

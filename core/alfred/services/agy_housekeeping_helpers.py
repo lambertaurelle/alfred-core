@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import pwd
 import re
 import shutil
 import sqlite3
@@ -15,6 +16,64 @@ _OLD_AGY_BIN_RE = re.compile(r"^agy\.\d+\.old$")
 _ARCHIVED_PBTXT_RE = re.compile(r"\barchived\s*:\s*true\b", re.IGNORECASE)
 _PINNED_OR_STARRED_RE = re.compile(r"\b(?:pinned|starred)\s*:\s*true\b", re.IGNORECASE)
 _RESERVED_BRAIN_DIRS = frozenset({"tempmediaStorage"})
+
+
+def resolve_real_passwd_home() -> Path | None:
+    """Resolve the OS user home directory via pwd.getpwuid, returning None on error."""
+    try:
+        return Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+    except (KeyError, OSError):
+        return None
+
+
+def _is_host_agy_binary(configured: str) -> bool:
+    """Return True when configured matches a real host agy binary path."""
+    if configured == "agy":
+        return True
+    real_home = resolve_real_passwd_home()
+    hosts = {
+        Path("/root/.local/bin/agy").resolve(),
+        Path("/usr/local/bin/agy").resolve(),
+        Path("/usr/bin/agy").resolve(),
+        (Path.home() / ".local" / "bin" / "agy").resolve(),
+    }
+    if real_home is not None:
+        hosts.add((real_home / ".local" / "bin" / "agy").resolve())
+    try:
+        return Path(configured).resolve() in hosts
+    except OSError:
+        return False
+
+
+def resolve_agy_binary_path(configured_binary: str, has_runner_override: bool) -> str | None:
+    """Resolve an executable agy CLI binary while blocking host spawns during pytest.
+
+    Args:
+        configured_binary: Configured binary name or path from settings.agy_binary.
+        has_runner_override: True when a synthetic runner_fn test double is installed.
+
+    Returns:
+        Executable binary path string, or None when unavailable or blocked in pytest sandbox.
+    """
+    configured = configured_binary.strip()
+    if not configured:
+        return None
+    if (
+        os.environ.get("PYTEST_CURRENT_TEST")
+        and not has_runner_override
+        and _is_host_agy_binary(configured)
+    ):
+        return None
+    which_hit = shutil.which(configured)
+    if which_hit:
+        return which_hit
+    if "/" in configured:
+        cand = Path(configured)
+        return str(cand) if cand.is_file() and os.access(cand, os.X_OK) else None
+    default_bin = Path.home() / ".local" / "bin" / "agy"
+    if configured == "agy" and default_bin.is_file() and os.access(default_bin, os.X_OK):
+        return str(default_bin)
+    return None
 
 
 @dataclass(frozen=True)

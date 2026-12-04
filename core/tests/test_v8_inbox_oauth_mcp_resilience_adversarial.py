@@ -296,15 +296,15 @@ def test_adversarial_ten_tick_oauth_error_storm_creates_single_onboard_gate(
     gmail = GmailService(paths, settings, gmail_client=gmail_client)
     drive = DriveService(paths, settings, store, drive_client=drive_client)
     agy = AgySessionManager(paths, settings, store)
+    assert agy.agy_data_dir == paths.state_dir / "_pytest_agy_sandbox"
+    assert agy._locate_agy_binary() is None
     orig_create = agy.create_session
-    onboard_create_count = 0
+    total_create_count = 0
 
     def _spy_create(*args: Any, **kwargs: Any) -> Any:
-        """Count create_session calls targeting alfred-onboard."""
-        nonlocal onboard_create_count
-        ws = kwargs.get("workspace") if "workspace" in kwargs else args[0]
-        if ws == "alfred-onboard":
-            onboard_create_count += 1
+        """Count total create_session calls across all workspaces."""
+        nonlocal total_create_count
+        total_create_count += 1
         return orig_create(*args, **kwargs)
 
     agy.create_session = _spy_create  # type: ignore[method-assign]
@@ -324,12 +324,14 @@ def test_adversarial_ten_tick_oauth_error_storm_creates_single_onboard_gate(
     for scope in scopes:
         routines.run_routines(scope)
 
-    onboard_sessions = [
-        r for r in store.conversations.load().sessions.values() if r.workspace == "alfred-onboard"
-    ]
-    assert onboard_create_count == 1
-    assert len(onboard_sessions) == 1
-    assert store.routines.load().oauth_alert_active is True
+    all_sessions = list(store.conversations.load().sessions.values())
+    assert total_create_count == 1
+    assert len(all_sessions) == 1
+    assert all_sessions[0].workspace == "alfred-inbox"
+    st = store.routines.load()
+    assert st.oauth_alert_active is True
+    assert st.oauth_alert_workspace == "alfred-inbox"
+    assert st.oauth_alert_sessions == {"alfred-inbox": all_sessions[0].session_id}
 
 
 def test_adversarial_double_spawn_failure_purges_both_stubs_and_falls_back(

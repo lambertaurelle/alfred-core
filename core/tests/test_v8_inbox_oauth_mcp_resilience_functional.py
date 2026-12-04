@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
 from google.auth.exceptions import RefreshError
 
 from alfred.domain.feature_models import FeatureFlagsConfig, IdentityConfig
@@ -181,31 +182,52 @@ def _build_routine_oauth_env(
     return RoutineService(paths, settings, store, inbox, drive, agy), store, mode
 
 
-def test_routine_inbox_oauth_refresh_error_alerts_dedupes_and_clears(tmp_path: Path) -> None:
-    """Open 1 alfred-onboard Gate on RefreshError, dedupe retries, & clear on recovery."""
+def test_routine_inbox_oauth_refresh_error_alerts_dedupes_and_clears(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Open 1 alfred-inbox Gate on RefreshError without host spawns, dedupe, & clear."""
+    spawn_calls: list[list[str]] = []
+
+    def _spy_run(cmd: list[str], **_kw: Any) -> MagicMock:
+        """Record any unexpected subprocess.run invocation."""
+        spawn_calls.append(list(cmd))
+        return MagicMock()
+
+    monkeypatch.setattr(subprocess, "run", _spy_run)
     routines, store, mode = _build_routine_oauth_env(tmp_path)
+    assert routines._agy is not None
+    expected_sandbox = AlfredPaths.from_env(tmp_path).state_dir / "_pytest_agy_sandbox"
+    assert routines._agy.agy_data_dir == expected_sandbox
+    assert routines._agy._locate_agy_binary() is None
 
     tick1 = routines.run_routines("inbox")
     assert tick1.jobs[0].status == "ERROR"
     st1 = store.routines.load()
     assert st1.oauth_alert_active is True
-    onboard_1 = [
+    assert st1.oauth_alert_workspace == "alfred-inbox"
+    assert st1.oauth_alert_sessions == {"alfred-inbox": st1.oauth_alert_session_id}
+    inbox_1 = [
+        r for r in store.conversations.load().sessions.values() if r.workspace == "alfred-inbox"
+    ]
+    assert len(inbox_1) == 1
+    assert inbox_1[0].title == "[Action] Google OAuth2 Re-authentication Required"
+    assert not [
         r for r in store.conversations.load().sessions.values() if r.workspace == "alfred-onboard"
     ]
-    assert len(onboard_1) == 1
-    assert onboard_1[0].title == "[Action] Google OAuth2 Re-authentication Required"
 
     tick2 = routines.run_routines("inbox")
     assert tick2.jobs[0].status == "ERROR"
-    onboard_2 = [
-        r for r in store.conversations.load().sessions.values() if r.workspace == "alfred-onboard"
+    inbox_2 = [
+        r for r in store.conversations.load().sessions.values() if r.workspace == "alfred-inbox"
     ]
-    assert len(onboard_2) == 1
+    assert len(inbox_2) == 1
     assert store.routines.load().oauth_alert_session_id == st1.oauth_alert_session_id
 
     mode["state"] = "no_changes"
     assert routines.run_routines("inbox").jobs[0].status == "NO_CHANGES"
-    assert store.routines.load().oauth_alert_active is False
+    st_clr = store.routines.load()
+    assert st_clr.oauth_alert_active is False and st_clr.oauth_alert_workspace == ""
+    assert st_clr.oauth_alert_sessions == {}
 
     mode["state"] = "fail"
     routines.run_routines("inbox")
@@ -213,6 +235,7 @@ def test_routine_inbox_oauth_refresh_error_alerts_dedupes_and_clears(tmp_path: P
     mode["state"] = "ok"
     assert routines.run_routines("inbox").jobs[0].status == "OK"
     assert store.routines.load().oauth_alert_active is False
+    assert spawn_calls == []
 
 
 def test_gmail_draft_routes_to_rest_mime_when_identity_or_threading_set(tmp_path: Path) -> None:

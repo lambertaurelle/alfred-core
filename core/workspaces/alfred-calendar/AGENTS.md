@@ -24,3 +24,6 @@ Generic multi-calendar availability, allowlisted `[HOLD]` scheduling, dated book
 ## 3. Stage 3 — Post-Validation Execution (`plan-executor` — `Gemini 4 Hydrogen (High)`)
 - After `Proceed`, `plan-executor` executes the approved calendar command, cleans up competing `[HOLD]` events on the same thread, and archives the source Gmail thread by default (unless `--keep-in-inbox`).
 - Any mutation run from another workspace automatically surfaces a visible `EXECUTED` trace in `alfred-calendar` (deduplicated when run directly inside `alfred-calendar`, unless `--archive-trace` is explicitly set).
+
+## 4. Centralized OAuth2 Handling (`auth-broker`) & Routine Alert Routing
+- On any `AUTH_BROKER_ALERT` stderr payload or Google OAuth2 failure, never touch secret directories directly: delegate diagnosis (`${ALFRED_ROOT_DIR:-/root/Alfred}/.venv/bin/alfred auth-status --workspace alfred-calendar [--probe] --json`) and two-step headless PKCE recovery (`alfred auth-google --print-url` / `--redirect-url "<url>"`) to the hidden backend **`auth-broker`** specialist (`mainAgent: false`, backed by single-token `AuthBrokerService`), surfacing **Publish App** / **In production** guidance directly in `alfred-calendar`. Routine OAuth alerts route to the affected workspace (`alfred-inbox`, `alfred-drive`, or `alfred-onboard` for multi-domain/backup).

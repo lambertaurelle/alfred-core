@@ -54,6 +54,7 @@ INBOX_ALLOWED_SUBCOMMANDS: frozenset[str] = frozenset({
     "update-event", "delete-event", "query-freebusy", "list-calendars",
     "delegate", "search-contacts", "create-contact", "list-tasklists",
     "list-tasks", "create-task", "complete-task", "update-task", "delete-task",
+    "auth-status",
 })
 
 DRIVE_ALLOWED_SUBCOMMANDS: frozenset[str] = frozenset({
@@ -62,6 +63,7 @@ DRIVE_ALLOWED_SUBCOMMANDS: frozenset[str] = frozenset({
     "sync-drive", "read-drive", "drive-read", "scan-knowledge", "load-knowledge",
     "list-knowledge", "get-knowledge", "upsert-knowledge", "list-attachments",
     "read-attachment", "save-attachment-to-drive", "delegate",
+    "auth-status", "auth-google",
 })
 
 
@@ -225,10 +227,19 @@ def _is_allowed_artifact_path(raw_path: str) -> bool:
     return str(resolved).startswith(str(allowed_root) + "/")
 
 
+def _is_allowed_double_quoted_ampersand(cmd: str, double_start: int, idx: int) -> bool:
+    """Allow a single '&' inside double quotes only for localhost OAuth redirect URLs."""
+    if cmd[idx : idx + 2] == "&&":
+        return False
+    prefix = cmd[double_start:idx].lower()
+    return prefix.startswith(("http://localhost:", "http://localhost/", "http://127.0.0.1:"))
+
+
 def _has_forbidden_shell_syntax(cmd: str) -> bool:
     """Detect unsafe shell chaining, substitutions, newlines, or redirections outside '...'."""
     in_single = False
     in_double = False
+    double_start = 0
     escaped = False
     idx = 0
     while idx < len(cmd):
@@ -254,6 +265,11 @@ def _has_forbidden_shell_syntax(cmd: str) -> bool:
             continue
         if ch == '"':
             in_double = not in_double
+            if in_double:
+                double_start = idx + 1
+            idx += 1
+            continue
+        if ch == "&" and in_double and _is_allowed_double_quoted_ampersand(cmd, double_start, idx):
             idx += 1
             continue
         if ch in {"`", "\n", "\r", ";", "|", "&", ">", "<"}:
