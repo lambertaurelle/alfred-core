@@ -23,6 +23,7 @@ from alfred.services.attachment_extractor import split_attachment_body
 from alfred.services.calendar_service import CalendarService
 from alfred.services.drive_service import DriveService
 from alfred.services.email_security_service import EmailSanitizer, InboxCapabilityFirewall
+from alfred.services.gmail_draft_composer_service import GmailDraftComposerService
 from alfred.services.gmail_drive_bridge_service import GmailDriveBridgeService
 from alfred.services.gmail_service import GmailHistoryExpiredError, GmailService
 from alfred.services.inbox_booking_detector import (
@@ -37,6 +38,10 @@ from alfred.services.inbox_calendar_bridge import (
     materialize_silent_triage_decision,
     render_draft_calendar_section,
     resolve_self_email_context,
+)
+from alfred.services.inbox_draft_materializer import (
+    collect_triage_drive_candidates,
+    maybe_materialize_action_v1_draft,
 )
 from alfred.services.inbox_eligibility import InboxEligibilityPolicy
 from alfred.services.inbox_plan_renderer import (
@@ -79,6 +84,7 @@ class InboxTriageService:
         spawn_live_agy: bool = False, calendar_service: CalendarService | None = None,
         settings: AlfredSettings | None = None,
         attachment_bridge: GmailDriveBridgeService | None = None,
+        draft_composer: GmailDraftComposerService | None = None,
     ) -> None:
         """Initialize the inbox triage service.
 
@@ -93,6 +99,7 @@ class InboxTriageService:
             calendar_service: Optional CalendarService for [HOLD] & invitation Gates.
             settings: Optional AlfredSettings instance.
             attachment_bridge: Optional GmailDriveBridgeService for attachment enrichment.
+            draft_composer: Optional GmailDraftComposerService for multipart Drive/Cc drafts.
         """
         self._state_store = state_store
         self._gmail = gmail_service
@@ -108,6 +115,9 @@ class InboxTriageService:
         self._firewall = InboxCapabilityFirewall()
         self._attachment_bridge = attachment_bridge or GmailDriveBridgeService(
             self._settings, self._state_store, self._gmail, self._drive
+        )
+        self._draft_composer = draft_composer or GmailDraftComposerService(
+            self._settings, self._gmail, self._drive
         )
 
     def poll_new_messages(
@@ -156,12 +166,10 @@ class InboxTriageService:
 
     def _reset_history_bookmark(self) -> list[InboxTriageDecision]:
         """Record the current Gmail historyId without replaying historical emails."""
-        current_id = self._gmail.get_current_history_id()
-        self._state_store.bookmarks.update(
-            lambda b: b.model_copy(
-                update={"gmail_history_id": current_id, "gmail_last_polled_at": utc_now_iso()}
-            )
-        )
+        cur = self._gmail.get_current_history_id()
+        self._state_store.bookmarks.update(lambda b: b.model_copy(
+            update={"gmail_history_id": cur, "gmail_last_polled_at": utc_now_iso()}
+        ))
         return []
 
     def process_message(
@@ -212,6 +220,7 @@ class InboxTriageService:
             clean_msg, out_t, is_from_self, rsn, relevant_docs, draft, enriched_cal,
             upcoming_events, allowlist, cls_id, effective_spawn, needs_orch,
             suspicious_inj, attachment_brief=att_brief, directives=directives,
+            is_self_only=is_self_only, blocked_cc=blocked_addrs,
         )
         self._state_store.record_processed_item(
             "gmail", msg.message_id, f"{msg.message_id}:{msg.subject}:{decision.output_type}",
@@ -265,6 +274,7 @@ class InboxTriageService:
         cls_conv_id: str | None, spawn_live: bool, needs_orch: bool, suspicious_injection: bool,
         attachment_brief: list[str] | None = None,
         directives: CognitiveTriageDirectives | None = None,
+        *, is_self_only: bool = False, blocked_cc: frozenset[str] = frozenset(),
     ) -> InboxTriageDecision:
         """Route classified output to silent, action-required, or draft-reply handler."""
         eff_dir = directives or CognitiveTriageDirectives()
@@ -278,10 +288,13 @@ class InboxTriageService:
             return self._handle_action_required(
                 msg, reason, docs, spawn_live, needs_orch, suspicious_injection,
                 attachment_brief, cal_action=cal_action, allowlist=allowlist, directives=eff_dir,
+                custom_draft=custom_draft, is_from_self=is_from_self,
+                is_self_only=is_self_only, blocked_cc=blocked_cc,
             )
         return self._handle_draft_reply(
             msg, reason, docs, custom_draft, cal_action, allowlist,
-            spawn_live, needs_orch, suspicious_injection, directives=eff_dir,
+            spawn_live, needs_orch, suspicious_injection,
+            directives=eff_dir, blocked_cc=blocked_cc,
         )
 
     def _load_relevant_knowledge(self, msg: EmailMessage) -> list[KnowledgeDocument]:
@@ -338,32 +351,34 @@ class InboxTriageService:
         )
 
     def _is_passive_or_automated(
-        self,
-        msg: EmailMessage,
-        combined_folded: str,
+        self, msg: EmailMessage, combined_folded: str,
         has_doc_attachment_override: bool | None = None,
     ) -> bool:
         """Return True for passive portal notices, newsletters, or non-booking bulk mails."""
         return is_passive_or_automated_email(
-            msg,
-            combined_folded,
-            inbox_filters=self._settings.inbox_filters,
+            msg, combined_folded, inbox_filters=self._settings.inbox_filters,
             has_doc_attachment_override=has_doc_attachment_override,
         )
 
     def _run_cognitive_or_default(
-        self,
-        msg: EmailMessage,
-        docs: list[KnowledgeDocument],
-        use_cognitive_agy: bool,
-        user_addrs: frozenset[str],
-        calendar_context: str = "",
+        self, msg: EmailMessage, docs: list[KnowledgeDocument],
+        use_cognitive_agy: bool, user_addrs: frozenset[str], calendar_context: str = "",
     ) -> tuple[InboxOutputType, str, str | None, CalendarTriageAction, str | None]:
         """Invoke injected cognitive_fn, agy CLI classifier, or deterministic human fallback."""
         if self._cognitive_fn is not None:
             out_t, rsn, dft = self._cognitive_fn(msg, docs)
             return (out_t, rsn, dft, CalendarTriageAction(), None)
         if use_cognitive_agy:
+            feat = self._settings.features
+            cands = collect_triage_drive_candidates(
+                msg, docs, self._drive, DRIVE_SEARCH_STOPWORDS,
+                drive_enabled=(feat.drive_knowledge_sync or feat.drive_watcher),
+            )
+            if cands or isinstance(self._agy, AgySessionManager):
+                return self._agy.classify_email_full(
+                    msg, docs, user_addresses=user_addrs,
+                    calendar_context=calendar_context, drive_candidates=cands,
+                )
             return self._agy.classify_email_full(
                 msg, docs, user_addresses=user_addrs, calendar_context=calendar_context
             )
@@ -389,6 +404,7 @@ class InboxTriageService:
         allowlist: frozenset[str] = frozenset(), spawn_live: bool = False,
         needs_orch: bool = False, suspicious_injection: bool = False,
         *, directives: CognitiveTriageDirectives | None = None,
+        blocked_cc: frozenset[str] = frozenset(),
     ) -> InboxTriageDecision:
         """Execute DRAFT_REPLY with pinned recipient, sendAs alias, and clean Gate title."""
         return materialize_draft_reply_decision(
@@ -397,20 +413,28 @@ class InboxTriageService:
             custom_draft or self._synthesize_default_draft(msg, docs),
             cal_action, allowlist, spawn_live, needs_orch, suspicious_injection,
             directives or CognitiveTriageDirectives(),
+            draft_composer=self._draft_composer, blocked_cc_addresses=blocked_cc,
         )
 
     def _handle_action_required(
         self, msg: EmailMessage, reason: str, docs: list[KnowledgeDocument],
         spawn_live: bool = False, needs_orch: bool = False,
         suspicious_injection: bool = False, attachment_brief: list[str] | None = None,
-        cal_action: CalendarTriageAction | None = None,
-        allowlist: frozenset[str] = frozenset(),
+        cal_action: CalendarTriageAction | None = None, allowlist: frozenset[str] = frozenset(),
         *, directives: CognitiveTriageDirectives | None = None,
+        custom_draft: str | None = None, is_from_self: bool = False,
+        is_self_only: bool = False, blocked_cc: frozenset[str] = frozenset(),
     ) -> InboxTriageDecision:
-        """Execute USER_ACTION_REQUIRED: STARRED in Gmail + clean Gate session + brief."""
-        eff_dir = directives or CognitiveTriageDirectives()
-        if self._settings.features.gmail_drafts_and_send:
+        """Execute USER_ACTION_REQUIRED: STARRED in Gmail + optional v1 draft + Gate session."""
+        eff_dir, feat = directives or CognitiveTriageDirectives(), self._settings.features
+        if feat.gmail_drafts_and_send:
             self._gmail.star_message(msg.message_id)
+        pinned_rcpt = self._firewall.pin_draft_recipient(msg)
+        draft_id, draft_body, safe_cc, draft_atts, draft_warn = maybe_materialize_action_v1_draft(
+            self._settings, self._gmail, msg, pinned_rcpt, custom_draft,
+            is_from_self, is_self_only, eff_dir,
+            draft_composer=self._draft_composer, blocked_cc_addresses=blocked_cc,
+        )
         sel_names = (
             {t.filename.lower() for t in eff_dir.attachments_to_save}
             if eff_dir.attachments_specified else None
@@ -426,15 +450,16 @@ class InboxTriageService:
             render_draft_calendar_section(
                 eff_action, msg.thread_id, msg.message_id, allowlist,
                 keep_in_inbox=eff_dir.keep_in_inbox,
-            ) if self._settings.features.calendar_management else ""
+            ) if feat.calendar_management else ""
         )
         sel_atts = eff_dir.attachments_to_save if eff_dir.attachments_specified else None
         plan_md = render_action_required_plan(
             msg, reason, brief_items, target_doc_id, needs_orch, suspicious_injection, cal_sec,
-            keep_in_inbox=eff_dir.keep_in_inbox,
-            drive_watcher_enabled=self._settings.features.drive_watcher,
+            keep_in_inbox=eff_dir.keep_in_inbox, drive_watcher_enabled=feat.drive_watcher,
             attachments_to_save=sel_atts,
             archive_by_default=self._settings.archive_processed_emails_by_default,
+            draft_id=draft_id, draft_body=draft_body, reply_to=pinned_rcpt if draft_id else "",
+            cc_addrs=safe_cc, draft_attachments=draft_atts, draft_attachment_warning=draft_warn,
         )
         prefix = "[Action · Carbon Study]" if needs_orch else "[Action]"
         session = self._agy.create_session(
@@ -443,14 +468,14 @@ class InboxTriageService:
         )
         return InboxTriageDecision(
             message_id=msg.message_id, output_type=InboxOutputType.USER_ACTION_REQUIRED,
-            reason=reason, starred=self._settings.features.gmail_drafts_and_send,
-            session_id=session.session_id, session_archived=False,
-            implementation_plan_markdown=plan_md, research_brief=brief_items,
-            suggested_knowledge_update_id=target_doc_id,
-            calendar_action_intent=eff_action.intent.value,
-            needs_orchestrator_study=needs_orch, suspicious_injection=suspicious_injection,
-            keep_in_inbox=eff_dir.keep_in_inbox,
+            reason=reason, draft_id=draft_id, draft_body=draft_body,
+            starred=feat.gmail_drafts_and_send, session_id=session.session_id,
+            session_archived=False, implementation_plan_markdown=plan_md,
+            research_brief=brief_items, suggested_knowledge_update_id=target_doc_id,
+            calendar_action_intent=eff_action.intent.value, needs_orchestrator_study=needs_orch,
+            suspicious_injection=suspicious_injection, keep_in_inbox=eff_dir.keep_in_inbox,
             attachments_to_save=list(eff_dir.attachments_to_save),
+            draft_attachments=draft_atts, draft_attachment_warning=draft_warn,
         )
 
     def _synthesize_default_draft(self, msg: EmailMessage, docs: list[KnowledgeDocument]) -> str:

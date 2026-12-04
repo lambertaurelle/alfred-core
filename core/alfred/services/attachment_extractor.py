@@ -118,7 +118,7 @@ def sanitize_attachment_filename(raw_name: str, index: int = 0, mime_type: str =
     no_invisible = INVISIBLE_UNICODE_RE.sub("", stripped_ctrl)
     slashed = _UNICODE_SLASH_RE.sub("/", no_invisible).strip()
     segments = [seg.strip() for seg in slashed.split("/") if seg.strip()]
-    candidate = segments[-1] if segments else ""
+    candidate = segments[-1].lstrip(".").strip() if segments else ""
     if candidate in {"", ".", ".."}:
         return f"attachment_{index}{_infer_extension(mime_type)}"
     return candidate

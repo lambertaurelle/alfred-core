@@ -9,12 +9,21 @@ from pathlib import Path
 from typing import Any
 
 from alfred.controllers.calendar_cli import print_skipped_disabled
-from alfred.domain.models import AlfredSettings
+from alfred.domain.models import AlfredPaths, AlfredSettings
+from alfred.repositories.state_store import StateStore
 from alfred.services.agy_daemon_sync import DaemonSyncStatus
+from alfred.services.agy_housekeeping_service import AgyHousekeepingService
 from alfred.services.agy_session_manager import AgySessionManager
+from alfred.services.gmail_mime_helpers import is_http_404
 from alfred.services.gmail_service import GmailService
 from alfred.services.inbox_triage_service import InboxTriageService
 from alfred.services.routine_service import RoutineService
+
+ROUTINE_AND_GMAIL_COMMANDS = frozenset({
+    "send-draft", "archive-email", "backfill-inbox-archives", "sync-agy-ui",
+    "run-routines", "install-routines", "status-routines", "housekeeping",
+    "search-gmail", "read-thread",
+})
 
 
 def register_routine_and_gmail_parsers(sub: Any) -> None:
@@ -33,6 +42,9 @@ def register_routine_and_gmail_parsers(sub: Any) -> None:
 
     p_stat = sub.add_parser("status-routines")
     p_stat.add_argument("--systemd-dir", default="")
+
+    p_hk = sub.add_parser("housekeeping")
+    p_hk.add_argument("--dry-run", action="store_true")
 
     sub.add_parser("backfill-inbox-archives")
 
@@ -230,21 +242,39 @@ def handle_send_draft(
         raise RuntimeError("GmailService is not wired on CliController.")
     draft_id = str(args.draft_id)
     thread_id = str(args.thread_id)
-    if args.body:
-        draft_id = gmail_service.update_draft(
-            draft_id=draft_id,
-            thread_id=thread_id,
-            to_addr=str(args.to),
-            subject=str(args.subject),
-            body_text=str(args.body),
-        )
     should_archive = settings.archive_processed_emails_by_default and not bool(args.keep_in_inbox)
-    sent_id, archived = gmail_service.send_draft_with_archive(
-        draft_id=draft_id,
-        archive_inbox=should_archive,
-        thread_id=thread_id,
-        unstar=bool(args.unstar),
-    )
+    try:
+        if args.body:
+            draft_id = gmail_service.update_draft(
+                draft_id=draft_id,
+                thread_id=thread_id,
+                to_addr=str(args.to),
+                subject=str(args.subject),
+                body_text=str(args.body),
+            )
+        sent_id, archived = gmail_service.send_draft_with_archive(
+            draft_id=draft_id,
+            archive_inbox=should_archive,
+            thread_id=thread_id,
+            unstar=bool(args.unstar),
+        )
+    except Exception as exc:
+        if not is_http_404(exc):
+            raise
+        archived = False
+        if should_archive and thread_id.strip():
+            gmail_service.archive_thread(
+                thread_id.strip(), mark_read=True, unstar=bool(args.unstar)
+            )
+            archived = True
+        payload_404 = {
+            "draft_id": draft_id,
+            "sent_message_id": "",
+            "thread_archived": archived,
+            "already_sent_or_missing": True,
+        }
+        print(json.dumps(payload_404, indent=2))
+        return 0
     payload = {"draft_id": draft_id, "sent_message_id": sent_id, "thread_archived": archived}
     print(json.dumps(payload, indent=2))
     return 0
@@ -286,3 +316,93 @@ def handle_archive_email(
     }
     print(json.dumps(payload, indent=2, ensure_ascii=False))
     return 0
+
+
+def handle_housekeeping(
+    housekeeping_service: AgyHousekeepingService | None,
+    paths: AlfredPaths | None,
+    settings: AlfredSettings,
+    state_store: StateStore,
+    agy_manager: AgySessionManager | None,
+    args: argparse.Namespace,
+) -> int:
+    """Execute Antigravity and cache housekeeping (live or --dry-run) and print JSON report.
+
+    Args:
+        housekeeping_service: Optional wired AgyHousekeepingService instance.
+        paths: Optional resolved AlfredPaths layout.
+        settings: Runtime settings providing retention thresholds.
+        state_store: Local atomic state and cache store.
+        agy_manager: Optional AgySessionManager for daemon UI reconciliation.
+        args: Parsed CLI namespace containing optional --dry-run flag.
+
+    Returns:
+        POSIX exit status code (0 on success).
+    """
+    eff_paths = paths or AlfredPaths.from_env()
+    hk = housekeeping_service or AgyHousekeepingService(
+        eff_paths, settings, state_store, agy_manager=agy_manager
+    )
+    report = hk.run_housekeeping(dry_run=bool(args.dry_run))
+    if (
+        not report.dry_run
+        and (report.archived_conversation_ids or report.deleted_conversation_ids)
+        and agy_manager is not None
+    ):
+        sync_res = agy_manager.daemon_sync.sync_if_needed()
+        if sync_res.status == DaemonSyncStatus.DEFERRED_ACTIVE_TURN:
+            agy_manager.daemon_sync.spawn_deferred_sync_worker()
+    print(json.dumps(report.model_dump(mode="json"), indent=2, ensure_ascii=False))
+    return 0
+
+
+def dispatch_routine_and_gmail_command(
+    cmd: str,
+    gmail_service: GmailService | None,
+    inbox_service: InboxTriageService,
+    routine_service: RoutineService | None,
+    housekeeping_service: AgyHousekeepingService | None,
+    agy_manager: AgySessionManager | None,
+    paths: AlfredPaths | None,
+    settings: AlfredSettings,
+    state_store: StateStore,
+    args: argparse.Namespace,
+) -> int:
+    """Dispatch routine, housekeeping, and Gmail helper subcommands.
+
+    Args:
+        cmd: Subcommand name belonging to ROUTINE_AND_GMAIL_COMMANDS.
+        gmail_service: Optional GmailService connector.
+        inbox_service: Wired InboxTriageService instance.
+        routine_service: Optional RoutineService orchestrator.
+        housekeeping_service: Optional AgyHousekeepingService instance.
+        agy_manager: Optional AgySessionManager instance.
+        paths: Optional resolved AlfredPaths layout.
+        settings: Runtime AlfredSettings instance.
+        state_store: Local StateStore facade.
+        args: Parsed CLI namespace.
+
+    Returns:
+        POSIX exit status code (0 on success).
+    """
+    if cmd == "send-draft":
+        return handle_send_draft(gmail_service, settings, args)
+    if cmd == "archive-email":
+        return handle_archive_email(gmail_service, args, settings)
+    if cmd == "backfill-inbox-archives":
+        return handle_backfill_inbox_archives(inbox_service, agy_manager)
+    if cmd == "sync-agy-ui":
+        return handle_sync_agy_ui(agy_manager, args)
+    if cmd == "run-routines":
+        return handle_run_routines(routine_service, args)
+    if cmd == "install-routines":
+        return handle_install_routines(routine_service, args)
+    if cmd == "status-routines":
+        return handle_status_routines(routine_service, args)
+    if cmd == "housekeeping":
+        return handle_housekeeping(
+            housekeeping_service, paths, settings, state_store, agy_manager, args
+        )
+    if cmd == "search-gmail":
+        return handle_search_gmail(gmail_service, args)
+    return handle_read_thread(gmail_service, args)

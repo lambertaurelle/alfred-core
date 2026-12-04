@@ -41,15 +41,8 @@ from alfred.controllers.onboarding_cli import (
     register_onboarding_and_bridge_parsers,
 )
 from alfred.controllers.routine_cli import (
-    handle_archive_email,
-    handle_backfill_inbox_archives,
-    handle_install_routines,
-    handle_read_thread,
-    handle_run_routines,
-    handle_search_gmail,
-    handle_send_draft,
-    handle_status_routines,
-    handle_sync_agy_ui,
+    ROUTINE_AND_GMAIL_COMMANDS,
+    dispatch_routine_and_gmail_command,
     register_routine_and_gmail_parsers,
 )
 from alfred.controllers.tasks_cli import (
@@ -62,6 +55,7 @@ from alfred.controllers.tasks_cli import (
 from alfred.domain.models import AlfredPaths, AlfredSettings, FrontmatterSchema
 from alfred.repositories.state_store import StateStore
 from alfred.services.agy_daemon_sync import DaemonSyncStatus
+from alfred.services.agy_housekeeping_service import AgyHousekeepingService
 from alfred.services.agy_session_manager import AgySessionManager
 from alfred.services.delegation_service import DelegationService
 from alfred.services.drive_governance_service import DriveGovernanceService
@@ -120,6 +114,7 @@ class CliController:
         drive_governance_service: DriveGovernanceService | None = None,
         drive_watcher_service: DriveWatcherService | None = None,
         draft_composer: GmailDraftComposerService | None = None,
+        housekeeping_service: AgyHousekeepingService | None = None,
     ) -> None:
         """Initialize the V8 CLI controller with injected domain services.
 
@@ -149,6 +144,7 @@ class CliController:
             drive_governance_service: Optional non-destructive DriveGovernanceService.
             drive_watcher_service: Optional 2-speed DriveWatcherService.
             draft_composer: Optional GmailDraftComposerService for create-draft CLI subcommand.
+            housekeeping_service: Optional AgyHousekeepingService for housekeeping CLI subcommand.
         """
         self._knowledge = knowledge_service
         self._drive = drive_service
@@ -175,6 +171,7 @@ class CliController:
         self._drive_governance = drive_governance_service
         self._drive_watcher = drive_watcher_service
         self._draft_composer = draft_composer
+        self._housekeeping = housekeeping_service
 
     def run(self, argv: list[str]) -> int:
         """Parse CLI arguments and execute the requested Alfred V8 workflow.
@@ -216,6 +213,11 @@ class CliController:
             return dispatch_gcp_command(
                 self._paths, self._settings, self._oauth,
                 self._workspaces, self._routines, args,
+            )
+        if cmd in ROUTINE_AND_GMAIL_COMMANDS:
+            return dispatch_routine_and_gmail_command(
+                cmd, self._gmail, self._inbox, self._routines, self._housekeeping,
+                self._agy, self._paths, self._settings, self._store, args,
             )
         handler = self._core_handlers().get(cmd)
         return handler(args) if handler is not None else 1
@@ -260,17 +262,6 @@ class CliController:
             "sync-drive": lambda _a: self._handle_sync_drive(),
             "read-drive": lambda a: self._handle_read_drive(str(a.file_id)),
             "poll-inbox": self._handle_poll_inbox,
-            "send-draft": lambda a: handle_send_draft(self._gmail, self._settings, a),
-            "archive-email": lambda a: handle_archive_email(self._gmail, a, self._settings),
-            "backfill-inbox-archives": lambda _a: handle_backfill_inbox_archives(
-                self._inbox, self._agy
-            ),
-            "sync-agy-ui": lambda a: handle_sync_agy_ui(self._agy, a),
-            "run-routines": lambda a: handle_run_routines(self._routines, a),
-            "install-routines": lambda a: handle_install_routines(self._routines, a),
-            "status-routines": lambda a: handle_status_routines(self._routines, a),
-            "search-gmail": lambda a: handle_search_gmail(self._gmail, a),
-            "read-thread": lambda a: handle_read_thread(self._gmail, a),
         }
 
     def _build_parser(self) -> argparse.ArgumentParser:

@@ -46,7 +46,7 @@ DRIVE_WATCHER_ISOLATED_SUBCOMMANDS: frozenset[str] = frozenset({
 })
 
 INBOX_ALLOWED_SUBCOMMANDS: frozenset[str] = frozenset({
-    "poll-inbox", "send-draft", "archive-email", "backfill-inbox-archives",
+    "poll-inbox", "create-draft", "send-draft", "archive-email", "backfill-inbox-archives",
     "search-gmail", "read-thread", "list-attachments", "read-attachment",
     "save-attachment-to-drive", "search-drive", "read-drive", "drive-read",
     "scan-knowledge", "load-knowledge", "list-knowledge", "get-knowledge",

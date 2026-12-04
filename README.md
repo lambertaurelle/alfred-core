@@ -9,7 +9,7 @@
 ## Why Alfred (Compared to Standalone Gemini App)?
 
 1. **Consistent Workflows Without Re-Prompting**: Alfred enforces a deterministic *read-only research $\rightarrow$ approved plan $\rightarrow$ execution* cycle across every task, without manually repeating instructions or permissions.
-2. **Background API Polling (Near-Push)**: local periodic routines poll Gmail, Google Calendar, and Google Drive at regular intervals — incoming emails and Drive deltas are triaged, filed, and drafted before you even open a chat.
+2. **Background API Polling & Pre-Materialized Drafts (Near-Push)**: local periodic routines poll Gmail, Google Calendar, and Google Drive at regular intervals — incoming emails and Drive deltas are triaged, filed, and pre-materialized as unsent Drive-attached v1 Gmail drafts (across `DRAFT_REPLY` and replyable `USER_ACTION_REQUIRED`, ready to send in Gmail or via `Proceed`) alongside automatic 0-token session and cache housekeeping (`alfred housekeeping`).
 3. **English-Only Repo + Bilingual FR/EN Runtime**: all repository code, docs, templates, and agent manifests are 100% English for global open-source contributors, while Alfred natively operates in **both French and English** at runtime (answering in your language and drafting replies matching incoming emails).
 
 The mono-repo strictly separates **`core/`** (generic open-source engine) from **`instance/`** (gitignored personal data, OAuth secrets, routines, and settings). Full technical reference: [docs/SPEC.md](docs/SPEC.md).
@@ -62,7 +62,7 @@ git clone https://github.com/<owner>/alfred-core.git ~/Alfred && cd ~/Alfred && 
 | :--- | :--- | :--- | :--- |
 | `alfred-onboard` | Diagnostics, feature flags, OAuth2 & Drive taxonomy | `gemini-pro-orchestrator` | `plan-executor` (`Hydrogen`) |
 | `alfred-life` | Chief of Staff hub, multi-source studies, Drive-attached drafts & MCP bridge | `gemini-pro-orchestrator` | `plan-executor` (`Hydrogen`) |
-| `alfred-inbox` | Bilingual email triage, Drive attachments & `sendAs` drafts | `gemini-4-hydrogen-high` (`--effort high`) | `plan-executor` (`Hydrogen`) |
+| `alfred-inbox` | Bilingual email triage, pre-materialized Drive-attached v1 drafts & `sendAs` | `gemini-4-hydrogen-high` (`--effort high`) | `plan-executor` (`Hydrogen`) |
 | `alfred-calendar` | Multi-calendar `[HOLD]`s, bookings & FreeBusy lookup | `gemini-4-hydrogen-high` (`--effort high`) | `plan-executor` (`Hydrogen`) |
 | `alfred-tasks` | Google Tasks (RFC 3339) & Google Contacts | `gemini-4-hydrogen-high` (`--effort high`) | `plan-executor` (`Hydrogen`) |
 | `alfred-drive` | Non-destructive Drive governance & delta watcher (`watch-drive`) | `gemini-4-hydrogen-high` (`--effort high`) | `plan-executor` / `drive-custodian` (`Hydrogen`) |
@@ -73,7 +73,7 @@ git clone https://github.com/<owner>/alfred-core.git ~/Alfred && cd ~/Alfred && 
 .venv/bin/alfred scan-knowledge && .venv/bin/alfred poll-inbox --spawn-agy --cognitive-agy
 .venv/bin/alfred create-draft --to "<recipient>" [--cc "<cc>"] --subject "<subject>" --body "<body>" [--thread-id "<th_id>"] [--drive-file-id "<file_id>"]
 .venv/bin/alfred list-calendars && .venv/bin/alfred list-tasks
-.venv/bin/alfred install-routines && .venv/bin/alfred status-routines
+.venv/bin/alfred install-routines && .venv/bin/alfred status-routines && .venv/bin/alfred housekeeping [--dry-run]
 ```
 
 ---

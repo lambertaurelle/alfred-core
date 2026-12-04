@@ -265,6 +265,7 @@ class AgySessionManager:
     def classify_email_full(
         self, msg: EmailMessage, docs: list[KnowledgeDocument],
         user_addresses: frozenset[str] = frozenset(), calendar_context: str = "",
+        drive_candidates: str = "",
     ) -> tuple[InboxOutputType, str, str | None, CalendarTriageAction, str | None]:
         """Classify an email inside project alfred-inbox via Gemini 4 Hydrogen (High) routing.
 
@@ -273,6 +274,7 @@ class AgySessionManager:
             docs: Loaded Tier-2 reference KnowledgeDocument list.
             user_addresses: Optional authenticated owner email addresses.
             calendar_context: Optional upcoming primary calendar & [HOLD] context block.
+            drive_candidates: Optional 0-token Google Drive candidate list for v1 attachments.
         """
         self._last_needs_orchestrator_study = False
         self._last_triage_directives = CognitiveTriageDirectives()
@@ -282,7 +284,8 @@ class AgySessionManager:
         target_project = self._settings.resolve_workspace_project("alfred-inbox")
         schema_json = json.dumps(COGNITIVE_TRIAGE_SCHEMA, ensure_ascii=False)
         prompt = build_cognitive_triage_prompt(
-            msg, docs, user_addresses, calendar_context, paths=self._paths
+            msg, docs, user_addresses, calendar_context, paths=self._paths,
+            drive_candidates=drive_candidates,
         )
         cmd = [
             agy_bin, "--project", target_project, *self.build_model_cli_flags("alfred-inbox"),

@@ -26,11 +26,13 @@ from alfred.repositories.state_store import StateStore
 from alfred.services.agy_session_manager import AgySessionManager
 from alfred.services.calendar_helpers import format_unlimited_calendar_snapshot
 from alfred.services.calendar_service import CalendarService
+from alfred.services.gmail_draft_composer_service import GmailDraftComposerService
 from alfred.services.gmail_service import GmailService
 from alfred.services.inbox_booking_detector import (
     has_automated_bulk_headers_without_human_reply_to,
     is_automated_correspondent_address,
 )
+from alfred.services.inbox_draft_materializer import build_draft_reply_decision
 from alfred.services.inbox_plan_renderer import (
     render_action_required_plan as render_action_required_plan,
 )
@@ -441,6 +443,9 @@ def materialize_draft_reply_decision(
     cal_action: CalendarTriageAction | None, allowlist: frozenset[str],
     spawn_live: bool, needs_orch: bool, suspicious_injection: bool,
     directives: CognitiveTriageDirectives,
+    *,
+    draft_composer: GmailDraftComposerService | None = None,
+    blocked_cc_addresses: frozenset[str] = frozenset(),
 ) -> InboxTriageDecision:
     """Create a Gmail draft reply and open its Blocking Gate session in alfred-inbox.
 
@@ -458,17 +463,9 @@ def materialize_draft_reply_decision(
         needs_orch: Whether Orchestrator Carbon study is requested.
         suspicious_injection: Whether prompt-injection cues were detected.
         directives: Validated CognitiveTriageDirectives from cognitive triage.
+        draft_composer: Optional GmailDraftComposerService for multipart Drive/Cc drafts.
+        blocked_cc_addresses: Lowercase owner/sendAs email addresses stripped from Cc.
     """
-    reply_subj = msg.subject if msg.subject.lower().startswith("re:") else f"Re: {msg.subject}"
-    parent_id, refs = msg.headers.get("message-id", ""), msg.headers.get("references", "")
-    chain = f"{refs} {parent_id}".strip() if parent_id else refs
-    draft_id = (
-        gmail_service.create_draft(
-            msg.thread_id, reply_to, reply_subj, draft_body, parent_id, chain
-        )
-        if settings.features.gmail_drafts_and_send
-        else "SKIPPED_DISABLED"
-    )
     eff_action = cal_action or CalendarTriageAction()
     cal_sec = (
         render_draft_calendar_section(
@@ -477,20 +474,8 @@ def materialize_draft_reply_decision(
         )
         if settings.features.calendar_management else ""
     )
-    plan_md = render_draft_reply_plan(
-        reply_to, reply_subj, draft_id, draft_body, cal_sec,
-        msg.thread_id, needs_orch, suspicious_injection, keep_in_inbox=directives.keep_in_inbox,
-    )
-    session = agy_manager.create_session(
-        "alfred-inbox", msg.message_id, plan_md, spawn_live,
-        title=f"[Draft] {msg.subject}", force_orchestrator=needs_orch,
-    )
-    return InboxTriageDecision(
-        message_id=msg.message_id, output_type=InboxOutputType.DRAFT_REPLY,
-        reason=reason, draft_id=draft_id, draft_body=draft_body, starred=False,
-        session_id=session.session_id, session_archived=False,
-        implementation_plan_markdown=plan_md, calendar_action_intent=eff_action.intent.value,
-        needs_orchestrator_study=needs_orch, suspicious_injection=suspicious_injection,
-        keep_in_inbox=directives.keep_in_inbox,
-        attachments_to_save=list(directives.attachments_to_save),
+    return build_draft_reply_decision(
+        settings, gmail_service, agy_manager, msg, reason, reply_to, draft_body,
+        cal_sec, eff_action, spawn_live, needs_orch, suspicious_injection, directives,
+        draft_composer=draft_composer, blocked_cc_addresses=blocked_cc_addresses,
     )

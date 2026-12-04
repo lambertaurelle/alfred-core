@@ -48,8 +48,9 @@ def _coerce_bytes(payload: object) -> bytes:
 def _validate_attachment_inputs(
     drive_file_ids: Sequence[str],
     attachment_names: Sequence[str],
-) -> tuple[list[str], list[str]]:
-    """Validate --drive-file-id and 1-for-1 --attachment-name inputs before API calls."""
+    attachment_name_overrides: Mapping[str, str] | None = None,
+) -> tuple[list[str], dict[str, str]]:
+    """Validate --drive-file-id, 1-for-1 --attachment-name, and per-ID name overrides."""
     clean_ids: list[str] = []
     for raw_fid in drive_file_ids:
         _assert_clean_header_value("drive_file_id", raw_fid)
@@ -58,20 +59,28 @@ def _validate_attachment_inputs(
             raise ValueError("Each '--drive-file-id' must be a non-empty Drive identifier.")
         clean_ids.append(fid)
 
+    overrides_map: dict[str, str] = {}
+    if attachment_name_overrides:
+        for raw_key, raw_val in attachment_name_overrides.items():
+            _assert_clean_header_value("attachment_name_overrides.key", raw_key)
+            _assert_clean_header_value("attachment_name_overrides.value", raw_val)
+            key = raw_key.strip()
+            if key and raw_val.strip():
+                overrides_map[key] = raw_val
+
     if not attachment_names:
-        return (clean_ids, [])
+        return (clean_ids, overrides_map)
 
     if len(attachment_names) != len(clean_ids):
         raise ValueError(
             "When '--attachment-name' is provided, its count must match '--drive-file-id' 1-for-1."
         )
-    raw_names: list[str] = []
-    for raw_name in attachment_names:
+    for idx, raw_name in enumerate(attachment_names):
         _assert_clean_header_value("attachment_name", raw_name)
         if not raw_name.strip():
             raise ValueError("Each '--attachment-name' must be non-empty.")
-        raw_names.append(raw_name)
-    return (clean_ids, raw_names)
+        overrides_map[clean_ids[idx]] = raw_name
+    return (clean_ids, overrides_map)
 
 
 class GmailDraftComposerService:
@@ -104,6 +113,9 @@ class GmailDraftComposerService:
         drive_file_ids: Sequence[str] = (),
         attachment_names: Sequence[str] = (),
         from_addr: str = "",
+        in_reply_to: str = "",
+        references: str = "",
+        attachment_name_overrides: Mapping[str, str] | None = None,
     ) -> ComposedGmailDraftResult:
         """Create a Gmail draft (never sent automatically) with optional Drive attachments.
 
@@ -116,6 +128,9 @@ class GmailDraftComposerService:
             drive_file_ids: Optional sequence of Google Drive file IDs to attach in memory.
             attachment_names: Optional 1-for-1 custom attachment filenames matching drive_file_ids.
             from_addr: Optional explicit From header override (defaults to identity sendAs).
+            in_reply_to: Optional explicit RFC 2822 In-Reply-To Message-ID header.
+            references: Optional explicit RFC 2822 References header chain.
+            attachment_name_overrides: Optional mapping from drive_file_id to custom filename.
 
         Returns:
             ComposedGmailDraftResult describing the created Gmail draft and attached files.
@@ -127,37 +142,39 @@ class GmailDraftComposerService:
         clean_to, clean_subj, clean_cc, clean_thread, eff_from = self._validate_headers(
             to_addr, subject, cc_addrs, thread_id, from_addr
         )
-        clean_ids, custom_names = _validate_attachment_inputs(drive_file_ids, attachment_names)
+        _assert_clean_header_value("in_reply_to", in_reply_to)
+        _assert_clean_header_value("references", references)
+        clean_ids, overrides_map = _validate_attachment_inputs(
+            drive_file_ids, attachment_names, attachment_name_overrides
+        )
         for fid in clean_ids:
             self._drive.assert_not_protected(fid)
 
-        payloads, summaries = self._load_drive_attachments(clean_ids, custom_names)
-        in_reply_to, references = (
-            self._resolve_thread_reply_headers(clean_thread) if clean_thread else ("", "")
-        )
+        payloads, summaries = self._load_drive_attachments(clean_ids, overrides_map)
+        eff_irt, eff_refs = self._select_reply_headers(clean_thread, in_reply_to, references)
         raw_b64 = encode_multipart_mime_message(
-            clean_to,
-            clean_subj,
-            body_text,
-            cc_addrs=clean_cc,
-            in_reply_to=in_reply_to,
-            references=references,
-            from_addr=eff_from,
-            attachments=payloads,
+            clean_to, clean_subj, body_text, cc_addrs=clean_cc,
+            in_reply_to=eff_irt, references=eff_refs, from_addr=eff_from, attachments=payloads,
         )
         msg_body: dict[str, Any] = {"raw": raw_b64}
         if clean_thread:
             msg_body["threadId"] = clean_thread
         created = (
             self._gmail.get_raw_client()
-            .users()
-            .drafts()
-            .create(userId="me", body={"message": msg_body})
-            .execute()
+            .users().drafts().create(userId="me", body={"message": msg_body}).execute()
         )
         return self._build_result(
             created, clean_to, clean_cc, clean_subj, clean_thread, eff_from, summaries
         )
+
+    def _select_reply_headers(
+        self, clean_thread: str, in_reply_to: str, references: str
+    ) -> tuple[str, str]:
+        """Return explicit reply headers when supplied, else resolve from Gmail thread."""
+        clean_irt, clean_refs = in_reply_to.strip(), references.strip()
+        if clean_irt or clean_refs:
+            return (clean_irt, clean_refs or clean_irt)
+        return self._resolve_thread_reply_headers(clean_thread) if clean_thread else ("", "")
 
     def _validate_headers(
         self,
@@ -196,7 +213,7 @@ class GmailDraftComposerService:
     def _load_drive_attachments(
         self,
         file_ids: list[str],
-        custom_names: list[str],
+        overrides_map: dict[str, str],
     ) -> tuple[list[MimeAttachmentPayload], list[DraftAttachmentSummary]]:
         """Download or PDF-export all requested Drive files strictly in memory."""
         if not file_ids:
@@ -206,7 +223,7 @@ class GmailDraftComposerService:
         payloads: list[MimeAttachmentPayload] = []
         summaries: list[DraftAttachmentSummary] = []
         for idx, fid in enumerate(file_ids):
-            override_name = custom_names[idx] if custom_names else ""
+            override_name = overrides_map.get(fid, "")
             payload, summary = self._fetch_single_drive_attachment(
                 drive_client, protected, idx, fid, override_name
             )
