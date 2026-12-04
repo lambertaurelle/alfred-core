@@ -25,3 +25,6 @@ Google Tasks management with RFC 3339 due dates, contextual notes, and Google Pe
   - `${ALFRED_ROOT_DIR:-/root/Alfred}/.venv/bin/alfred delete-task --task-id "<id>" [--tasklist "<id>"]`
   - `${ALFRED_ROOT_DIR:-/root/Alfred}/.venv/bin/alfred create-contact --given-name "<given>" [--family-name "<family>"] [--email "<email>"]`
 - Any mutation run from another workspace automatically surfaces a visible `EXECUTED` trace in `alfred-tasks` (deduplicated when run inside `alfred-tasks`, unless `--archive-trace` is passed; suppressible via `--no-archive-trace`).
+
+## 4. Centralized OAuth2 Handling (`auth-broker`) & Routine Alert Routing
+- On any `AUTH_BROKER_ALERT` stderr payload or Google OAuth2 failure, never touch secret directories directly: delegate diagnosis (`${ALFRED_ROOT_DIR:-/root/Alfred}/.venv/bin/alfred auth-status --workspace alfred-tasks [--probe] --json`) and two-step headless PKCE recovery (`alfred auth-google --print-url` / `--redirect-url "<url>"`) to the hidden backend **`auth-broker`** specialist (`mainAgent: false`, backed by single-token `AuthBrokerService`), surfacing **Publish App** / **In production** guidance directly in `alfred-tasks`. Routine OAuth alerts route to the affected workspace (`alfred-inbox`, `alfred-drive`, or `alfred-onboard` for multi-domain/backup).

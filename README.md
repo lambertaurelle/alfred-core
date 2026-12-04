@@ -40,6 +40,7 @@ git clone https://github.com/<owner>/alfred-core.git ~/Alfred && cd ~/Alfred && 
 3. **Direct SSH Paste**: paste the downloaded JSON directly into the terminal (no `scp` needed; saved `0600` in `instance/secrets/`), then approve the OAuth URL from `alfred auth-google --no-browser`.
 - **Google Workspace MCP v1 (Standard Free Tier)**: `alfred bootstrap-gcp` also enables `*mcp.googleapis.com` APIs for agentic MCP v1 transport (`workspace_mcp.mode: auto`).
 - **Optional Dedicated AI-Agent OAuth Client**: create a second client checking *"Use this client for an AI-powered agent"* and mint its isolated token via `alfred auth-google --agent` (or `alfred bootstrap-gcp --agent-oauth`).
+- **Centralized Single-Token Auth & Hidden `auth-broker`**: `AuthBrokerService` (`acquire_google_oauth_lock`) keeps single-token credentials synchronized under lock (unless a distinct agent OAuth client is configured), emits sanitized `AUTH_BROKER_ALERT` stderr envelopes on OAuth failures, routes routine OAuth alerts to the affected workspace (`alfred-inbox`, `alfred-drive`, or `alfred-onboard` for multi-domain/backup), and delegates diagnostics (`alfred auth-status`) + PKCE recovery to the hidden backend **`auth-broker`** subagent (`mainAgent: false`, keeping strictly 7 user-visible workspaces).
 
 | Module (`features.*`) | Default | Enabled GCP APIs | OAuth2 Scopes (`https://www.googleapis.com/auth/...`) |
 | :--- | :---: | :--- | :--- |
@@ -69,7 +70,7 @@ git clone https://github.com/<owner>/alfred-core.git ~/Alfred && cd ~/Alfred && 
 | `alfred-evolve` | `instance/`, `local-fork`, or `upstream-pr` PRs | `gemini-pro-orchestrator` | `tdd-red` -> `tdd-green` -> `doc-maintainer` -> `tdd-verifier` |
 
 ```bash
-.venv/bin/alfred status-onboarding --json
+.venv/bin/alfred status-onboarding --json && .venv/bin/alfred auth-status --workspace alfred-life --probe --json
 .venv/bin/alfred scan-knowledge && .venv/bin/alfred poll-inbox --spawn-agy --cognitive-agy
 .venv/bin/alfred create-draft --to "<recipient>" [--cc "<cc>"] --subject "<subject>" --body "<body>" [--thread-id "<th_id>"] [--drive-file-id "<file_id>"]
 .venv/bin/alfred list-calendars && .venv/bin/alfred list-tasks

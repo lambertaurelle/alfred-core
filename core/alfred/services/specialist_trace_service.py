@@ -102,7 +102,8 @@ def is_live_trace_spawn_allowed(
     if not isinstance(raw_dir, (Path, str)):
         return False
     try:
-        return Path(raw_dir).resolve() != default_host_dir
+        resolved_dir = Path(raw_dir).resolve()
+        return resolved_dir != default_host_dir and resolved_dir.name != "_pytest_agy_sandbox"
     except OSError:
         return False
 

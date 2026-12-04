@@ -177,8 +177,12 @@ class AgyHousekeepingService:
         if env_cid:
             protected.add(env_cid)
         r_state = self._store.routines.load()
-        if r_state.oauth_alert_active and r_state.oauth_alert_session_id.strip():
-            protected.add(r_state.oauth_alert_session_id.strip())
+        if r_state.oauth_alert_active:
+            if r_state.oauth_alert_session_id.strip():
+                protected.add(r_state.oauth_alert_session_id.strip())
+            for sid in r_state.oauth_alert_sessions.values():
+                if str(sid).strip():
+                    protected.add(str(sid).strip())
         return protected
 
     def _is_protected_conv(

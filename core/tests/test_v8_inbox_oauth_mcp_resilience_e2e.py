@@ -308,7 +308,8 @@ def _setup_routine_e2e_env(
         GcpBootstrapService, "inspect_gcloud", lambda _self: GcloudStatus(installed=False)
     )
     paths = AlfredPaths.from_env(tmp_path)
-    (paths.workspaces_dir / "alfred-onboard").mkdir(parents=True, exist_ok=True)
+    for role in ("inbox", "onboard"):
+        (paths.workspaces_dir / f"alfred-{role}").mkdir(parents=True, exist_ok=True)
     agy_dir = tmp_path / "agy_data"
     (agy_dir / "conversations").mkdir(parents=True, exist_ok=True)
     settings = AlfredSettings(
@@ -322,17 +323,17 @@ def _setup_routine_e2e_env(
         "historyId": "301",
         "history": [],
     }
-    onboard_uuid = "dddddddd-1111-2222-3333-000000000003"
+    inbox_uuid = "dddddddd-1111-2222-3333-000000000003"
 
     def _fail_refresh(_self: Credentials, _req: Any) -> None:
         """Raise invalid_grant whenever either expired credential attempts refresh."""
         raise _refresh_err("invalid_grant: Token has been expired or revoked.")
 
     def _agy_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-        """Materialize one alfred-onboard Gate conversation UUID."""
-        (agy_dir / "conversations" / f"{onboard_uuid}.db").write_bytes(b"db")
+        """Materialize one alfred-inbox Gate conversation UUID."""
+        (agy_dir / "conversations" / f"{inbox_uuid}.db").write_bytes(b"db")
         return subprocess.CompletedProcess(
-            cmd, 0, json.dumps({"conversation_id": onboard_uuid}), ""
+            cmd, 0, json.dumps({"conversation_id": inbox_uuid}), ""
         )
 
     monkeypatch.setattr(Credentials, "refresh", _fail_refresh)
@@ -360,9 +361,11 @@ def test_e2e_run_routines_inbox_oauth_alert_status_onboarding_and_recovery(
     assert json.loads(capsys.readouterr().out)["jobs"][0]["status"] == "ERROR"
 
     sessions = store.conversations.load().sessions.values()
-    onboard = [r for r in sessions if r.workspace == "alfred-onboard"]
-    assert len(onboard) == 1
-    assert onboard[0].title == "[Action] Google OAuth2 Re-authentication Required"
+    inbox_gates = [r for r in sessions if r.workspace == "alfred-inbox"]
+    assert len(inbox_gates) == 1
+    assert inbox_gates[0].title == "[Action] Google OAuth2 Re-authentication Required"
+    assert not [r for r in sessions if r.workspace == "alfred-onboard"]
+    assert store.routines.load().oauth_alert_workspace == "alfred-inbox"
 
     assert ctrl.run(["status-onboarding", "--json"]) == 0
     status_raw = capsys.readouterr().out

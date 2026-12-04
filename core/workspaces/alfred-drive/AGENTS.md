@@ -22,3 +22,7 @@ Non-destructive Google Drive document governance, automatic or gated filing, cro
 ## 2. Security Invariants & Zero Deletion
 - **Zero destructive methods**: Alfred never deletes or trashes any Google Drive file or folder.
 - **`PreToolUse` Sandbox**: invoking `prepare-signature`, `apply-signature`, `evolve`, `send-draft`, `delete-event`, or shell chaining from `alfred-drive` is strictly forbidden.
+
+## 3. Centralized OAuth2 Handling (`auth-broker`) & Routine Alert Routing
+- On any `AUTH_BROKER_ALERT` stderr payload or Google OAuth2 failure, never inspect secret directories directly: invoke the hidden backend **`auth-broker`** specialist (`mainAgent: false`, backed by single-token `AuthBrokerService`) using `${ALFRED_ROOT_DIR:-/root/Alfred}/.venv/bin/alfred auth-status --workspace alfred-drive [--probe] --json` and `alfred auth-google --print-url` / `--redirect-url "<url>"` (both permitted inside `alfred-drive`'s `PreToolUse` sandbox) so **Publish App** / **In production** and PKCE steps surface directly in `alfred-drive`.
+- Routine OAuth expiry alerts from `drive_watcher` and `drive_delta_sync` route directly to `alfred-drive` (while `instance_drive_backup` or multi-domain failures route to `alfred-onboard`, and `inbox_poll` routes to `alfred-inbox`).

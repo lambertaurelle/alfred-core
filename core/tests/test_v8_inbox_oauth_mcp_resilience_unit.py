@@ -334,6 +334,8 @@ def test_routine_execution_state_defaults_and_legacy_deserialization(tmp_path: P
     assert default_state.oauth_alert_active is False
     assert default_state.oauth_alert_session_id == ""
     assert default_state.oauth_alert_triggered_at == ""
+    assert default_state.oauth_alert_workspace == ""
+    assert default_state.oauth_alert_sessions == {}
 
     paths = AlfredPaths.from_env(tmp_path)
     store = StateStore(paths)
@@ -352,6 +354,8 @@ def test_routine_execution_state_defaults_and_legacy_deserialization(tmp_path: P
     assert loaded.oauth_alert_active is False
     assert loaded.oauth_alert_session_id == ""
     assert loaded.oauth_alert_triggered_at == ""
+    assert loaded.oauth_alert_workspace == ""
+    assert loaded.oauth_alert_sessions == {}
 
 
 def test_routine_oauth_alert_helpers_classify_open_dedupe_and_clear(tmp_path: Path) -> None:
@@ -373,6 +377,8 @@ def test_routine_oauth_alert_helpers_classify_open_dedupe_and_clear(tmp_path: Pa
     paths, settings = AlfredPaths.from_env(tmp_path), AlfredSettings()
     store = StateStore(paths)
     agy = AgySessionManager(paths, settings, store)
+    assert agy.agy_data_dir == paths.state_dir / "_pytest_agy_sandbox"
+    assert agy._locate_agy_binary() is None
     fail_run = [
         RoutineJobRun(
             job_name="inbox_poll", status="ERROR", details="RefreshError: invalid_grant"
@@ -384,9 +390,11 @@ def test_routine_oauth_alert_helpers_classify_open_dedupe_and_clear(tmp_path: Pa
     after_fail = store.routines.load()
     assert after_fail.oauth_alert_active is True
     assert after_fail.oauth_alert_session_id and after_fail.oauth_alert_triggered_at
+    assert after_fail.oauth_alert_workspace == "alfred-inbox"
+    assert after_fail.oauth_alert_sessions == {"alfred-inbox": after_fail.oauth_alert_session_id}
     sessions = store.conversations.load().sessions
     assert len(sessions) == 1
-    assert sessions[after_fail.oauth_alert_session_id].workspace == "alfred-onboard"
+    assert sessions[after_fail.oauth_alert_session_id].workspace == "alfred-inbox"
     assert (
         sessions[after_fail.oauth_alert_session_id].title
         == "[Action] Google OAuth2 Re-authentication Required"
@@ -401,7 +409,9 @@ def test_routine_oauth_alert_helpers_classify_open_dedupe_and_clear(tmp_path: Pa
     reconcile_routine_oauth_alert(
         state_store=store, agy_manager=agy, jobs=ok_run, paths=paths, settings=settings
     )
-    assert store.routines.load().oauth_alert_active is False
+    after_ok = store.routines.load()
+    assert after_ok.oauth_alert_active is False
+    assert after_ok.oauth_alert_workspace == "" and after_ok.oauth_alert_sessions == {}
 
 
 def test_workspace_mcp_mail_drive_adapters_schema_compliance() -> None:

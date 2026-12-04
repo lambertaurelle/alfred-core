@@ -12,7 +12,9 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from alfred.domain.models import AlfredPaths
 from alfred.repositories.json_repository import atomic_write_text
+from alfred.services.agy_housekeeping_helpers import resolve_real_passwd_home
 from alfred.services.agy_triage_parser import (
     COGNITIVE_TRIAGE_SCHEMA as COGNITIVE_TRIAGE_SCHEMA,
 )
@@ -37,6 +39,34 @@ from alfred.services.agy_triage_parser import (
 from alfred.services.agy_triage_parser import (
     unwrap_triage_payload as unwrap_triage_payload,
 )
+
+
+def resolve_safe_agy_data_dir(
+    paths: AlfredPaths,
+    antigravity_data_dir: Path | None = None,
+) -> Path:
+    """Resolve agy data dir while redirecting host ~/.gemini under pytest to a sandbox.
+
+    Args:
+        paths: Resolved AlfredPaths filesystem layout providing state_dir.
+        antigravity_data_dir: Optional explicit Antigravity CLI data directory override.
+
+    Returns:
+        Safe Antigravity data directory Path (sandboxed under pytest when targeting host).
+    """
+    candidate = antigravity_data_dir or (Path.home() / ".gemini" / "antigravity-cli")
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        real_home = resolve_real_passwd_home()
+        if real_home is not None:
+            host_agy = (real_home / ".gemini" / "antigravity-cli").resolve()
+            try:
+                if candidate.resolve() == host_agy:
+                    return paths.state_dir / "_pytest_agy_sandbox"
+            except OSError:
+                return paths.state_dir / "_pytest_agy_sandbox"
+        elif antigravity_data_dir is None:
+            return paths.state_dir / "_pytest_agy_sandbox"
+    return candidate
 
 
 def sanitize_annotation_title(title: str) -> str:
