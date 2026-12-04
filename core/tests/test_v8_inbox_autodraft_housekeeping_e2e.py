@@ -425,3 +425,57 @@ def test_e2e_cli_housekeeping_dry_run_then_live_with_merged_git_worktree(
     assert not (agy_dir / "brain" / c_orph).exists()
     assert (agy_dir / "brain" / "tempmediaStorage").is_dir()
     assert (agy_dir / "log" / "cli-keep.log").is_file()
+
+
+def test_e2e_housekeeping_prunes_squash_merged_worktree_and_keeps_unmerged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify squash-merged worktrees ('git cherry' '-') are pruned after 24h while '+' stays."""
+    from alfred.domain.models import AlfredSettings
+    from alfred.services.agy_housekeeping_service import AgyHousekeepingService
+
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
+    ref_now = datetime.now(UTC).replace(microsecond=0)
+    old_dt = ref_now - timedelta(hours=36)
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    _git(repo_dir, "init", "-b", "main")
+    (repo_dir / "README.md").write_text("# Main\n", encoding="utf-8")
+    _git(repo_dir, "add", "README.md")
+    _git(repo_dir, "commit", "-m", "Initial commit")
+
+    wt_squash = repo_dir / "worktrees" / "wt-squash-old"
+    wt_unmerged = repo_dir / "worktrees" / "wt-unmerged-old"
+    _git(repo_dir, "worktree", "add", "-b", "evolve/wt-squash-old", str(wt_squash), "main")
+    (wt_squash / "squash_feature.py").write_text("VALUE = 1\n", encoding="utf-8")
+    _git(wt_squash, "add", "squash_feature.py")
+    _git(wt_squash, "commit", "-m", "Feature branch commit")
+
+    _git(repo_dir, "merge", "--squash", "evolve/wt-squash-old")
+    _git(repo_dir, "commit", "-m", "Squash merge evolve/wt-squash-old")
+
+    _git(repo_dir, "worktree", "add", "-b", "evolve/wt-unmerged-old", str(wt_unmerged), "main")
+    (wt_unmerged / "pending.py").write_text("PENDING = 2\n", encoding="utf-8")
+    _git(wt_unmerged, "add", "pending.py")
+    _git(wt_unmerged, "commit", "-m", "Unmerged feature commit")
+
+    sq_head = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=wt_squash, text=True
+    ).strip()
+    anc = subprocess.run(["git", "merge-base", "--is-ancestor", sq_head, "main"], cwd=repo_dir)
+    assert anc.returncode != 0
+    cherry_sq = subprocess.check_output(["git", "cherry", "main", sq_head], cwd=repo_dir, text=True)
+    assert cherry_sq.strip().startswith("- ")
+
+    for wt in (wt_squash, wt_unmerged):
+        for p in (wt / ".git", wt):
+            _set_mtime(p, old_dt)
+
+    paths = AlfredPaths.from_env(repo_dir)
+    hk = AgyHousekeepingService(
+        paths, AlfredSettings(), StateStore(paths),
+        agy_data_dir=tmp_path / "agy_empty", local_bin_dir=tmp_path / "bin_empty",
+    )
+    rep = hk.run_housekeeping(dry_run=False, now=ref_now)
+    assert rep.pruned_worktrees == ["wt-squash-old"]
+    assert not wt_squash.exists() and wt_unmerged.is_dir()

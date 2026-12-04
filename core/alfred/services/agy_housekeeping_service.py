@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import pwd
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -25,6 +26,39 @@ from alfred.services.agy_housekeeping_helpers import (
     prune_old_agy_binaries,
 )
 from alfred.services.agy_session_manager import AgySessionManager
+
+
+def _resolve_real_passwd_home() -> Path | None:
+    """Resolve the OS user home directory via pwd.getpwuid, returning None on error."""
+    try:
+        return Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+    except (KeyError, OSError):
+        return None
+
+
+def _resolve_housekeeping_dirs(
+    paths: AlfredPaths,
+    agy_manager: AgySessionManager | None,
+    agy_data_dir: Path | None,
+    local_bin_dir: Path | None,
+) -> tuple[Path, Path]:
+    """Resolve (agy_data_dir, local_bin_dir) with pytest host-home sandbox protection."""
+    cur_home = Path.home()
+    default_agy = (
+        agy_manager.agy_data_dir
+        if agy_manager is not None
+        else (cur_home / ".gemini" / "antigravity-cli")
+    )
+    default_bin = cur_home / ".local" / "bin"
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        real_home = _resolve_real_passwd_home()
+        if real_home is not None and cur_home.resolve() == real_home:
+            host_agy = (real_home / ".gemini" / "antigravity-cli").resolve()
+            if agy_data_dir is None and default_agy.resolve() == host_agy:
+                default_agy = paths.state_dir / "_pytest_agy_sandbox"
+            if local_bin_dir is None:
+                default_bin = paths.state_dir / "_pytest_bin_sandbox"
+    return (agy_data_dir or default_agy, local_bin_dir or default_bin)
 
 
 class AgyHousekeepingService:
@@ -53,20 +87,21 @@ class AgyHousekeepingService:
         self._settings = settings
         self._store = state_store
         self._agy = agy_manager
-        default_agy_dir = (
-            agy_manager.agy_data_dir
-            if agy_manager is not None
-            else (Path.home() / ".gemini" / "antigravity-cli")
+        self._agy_data_dir, self._local_bin_dir = _resolve_housekeeping_dirs(
+            paths, agy_manager, agy_data_dir, local_bin_dir
         )
-        self._agy_data_dir = agy_data_dir or default_agy_dir
+        same_mgr_dir = (
+            agy_manager is not None
+            and agy_manager.agy_data_dir.resolve() == self._agy_data_dir.resolve()
+        )
         self._archive_store = (
             agy_manager.archive_store
-            if (agy_manager is not None and agy_data_dir is None)
+            if (agy_manager is not None and same_mgr_dir)
             else AgyArchiveStore(self._agy_data_dir)
         )
         self._daemon_sync = (
             agy_manager.daemon_sync
-            if agy_manager is not None
+            if (agy_manager is not None and same_mgr_dir)
             else AgyDaemonSyncService(
                 state_dir=paths.state_dir,
                 agy_data_dir=self._agy_data_dir,
@@ -76,7 +111,6 @@ class AgyHousekeepingService:
                 alfred_root=paths.root_dir,
             )
         )
-        self._local_bin_dir = local_bin_dir or (Path.home() / ".local" / "bin")
         self._plans_dir = paths.state_dir / "plans"
 
     def run_housekeeping(

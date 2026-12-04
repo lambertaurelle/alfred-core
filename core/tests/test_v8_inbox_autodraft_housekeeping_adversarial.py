@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import sqlite3
 import subprocess
 import sys
@@ -411,3 +412,66 @@ def test_adversarial_pre_tool_hook_create_draft_quote_split_and_shell_chaining(
         "alfred create-draft --to a@example.com --subject S --body $(whoami)",
     ):
         assert _eval(bad_cmd) == "deny"
+
+
+def test_adversarial_housekeeping_pytest_host_home_sandbox_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify PYTEST_CURRENT_TEST sandboxes default host pw_dir while honoring custom HOME."""
+    from alfred.services.agy_housekeeping_service import AgyHousekeepingService
+
+    ref_now = datetime.now(UTC).replace(microsecond=0)
+    real_home = tmp_path / "real_passwd_home"
+    real_agy = real_home / ".gemini" / "antigravity-cli"
+    real_bin = real_home / ".local" / "bin"
+    real_bin.mkdir(parents=True, exist_ok=True)
+    _init_adv_db(real_agy)
+    c_host = "99999999-0000-0000-0000-000000000099"
+    _seed_adv_conv(real_agy, c_host, ref_now - timedelta(days=120))
+    host_old_bin = real_bin / "agy.999.old"
+    host_old_bin.write_bytes(b"host-binary")
+    _set_mtime(host_old_bin, ref_now - timedelta(hours=4))
+
+    fake_pw = pwd.struct_passwd(("user", "x", 1000, 1000, "", str(real_home), "/bin/sh"))
+    monkeypatch.setattr(pwd, "getpwuid", lambda _uid: fake_pw)
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "test_suite::test_case (call)")
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
+    monkeypatch.setenv("HOME", str(real_home))
+
+    cfg = AlfredSettings(agy_sync_daemon_on_changes=False)
+    paths_a = AlfredPaths.from_env(tmp_path / "root_a")
+    store_a = StateStore(paths_a)
+    hk_sandbox = AgyHousekeepingService(paths_a, cfg, store_a)
+    hk_with_mgr = AgyHousekeepingService(
+        paths_a, cfg, store_a, agy_manager=AgySessionManager(paths_a, cfg, store_a)
+    )
+    rep_sandbox = hk_sandbox.run_housekeeping(dry_run=False, now=ref_now)
+    _ = hk_with_mgr.run_housekeeping(dry_run=False, now=ref_now)
+
+    assert hk_sandbox._agy_data_dir.resolve().is_relative_to(paths_a.state_dir.resolve())
+    assert hk_sandbox._local_bin_dir.resolve().is_relative_to(paths_a.state_dir.resolve())
+    assert hk_with_mgr._agy_data_dir.resolve().is_relative_to(paths_a.state_dir.resolve())
+    assert rep_sandbox.deleted_conversation_ids == []
+    assert rep_sandbox.deleted_old_agy_binaries == []
+    assert (real_agy / "conversations" / f"{c_host}.db").is_file() and host_old_bin.is_file()
+
+    custom_home = tmp_path / "monkeypatched_home"
+    iso_agy = custom_home / ".gemini" / "antigravity-cli"
+    iso_bin = custom_home / ".local" / "bin"
+    iso_bin.mkdir(parents=True, exist_ok=True)
+    _init_adv_db(iso_agy)
+    c_iso = "88888888-0000-0000-0000-000000000088"
+    _seed_adv_conv(iso_agy, c_iso, ref_now - timedelta(days=120))
+    iso_old_bin = iso_bin / "agy.888.old"
+    iso_old_bin.write_bytes(b"iso-binary")
+    _set_mtime(iso_old_bin, ref_now - timedelta(hours=4))
+
+    monkeypatch.setenv("HOME", str(custom_home))
+    paths_b = AlfredPaths.from_env(tmp_path / "root_b")
+    hk_iso = AgyHousekeepingService(paths_b, cfg, StateStore(paths_b))
+    rep_iso = hk_iso.run_housekeeping(dry_run=False, now=ref_now)
+
+    assert rep_iso.deleted_conversation_ids == [c_iso]
+    assert rep_iso.deleted_old_agy_binaries == ["agy.888.old"]
+    assert not iso_old_bin.exists()
+    assert (real_agy / "conversations" / f"{c_host}.db").is_file() and host_old_bin.is_file()

@@ -347,6 +347,18 @@ def _git_ok(cwd: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
         return None
 
 
+def _is_head_merged_into_ref(root_dir: Path, wt_head: str, ref: str) -> bool:
+    """Return True when wt_head is an ancestor of ref or squash-merged ('git cherry' '-')."""
+    mb = _git_ok(root_dir, "merge-base", "--is-ancestor", wt_head, ref)
+    if mb is not None and mb.returncode == 0:
+        return True
+    ch = _git_ok(root_dir, "cherry", ref, wt_head)
+    if ch is None or ch.returncode != 0:
+        return False
+    lines = [line.strip() for line in ch.stdout.splitlines() if line.strip()]
+    return bool(lines) and all(line.startswith("- ") for line in lines)
+
+
 def _is_prunable_worktree(
     root_dir: Path,
     wt_dir: Path,
@@ -373,11 +385,7 @@ def _is_prunable_worktree(
     if head_res is None or head_res.returncode != 0 or not head_res.stdout.strip():
         return False
     wt_head = head_res.stdout.strip()
-    return any(
-        (mb := _git_ok(root_dir, "merge-base", "--is-ancestor", wt_head, ref)) is not None
-        and mb.returncode == 0
-        for ref in valid_base_refs
-    )
+    return any(_is_head_merged_into_ref(root_dir, wt_head, ref) for ref in valid_base_refs)
 
 
 def prune_merged_git_worktrees(
