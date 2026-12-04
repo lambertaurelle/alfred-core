@@ -11,7 +11,7 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
-from alfred.domain.attachment_models import AttachmentFilingTarget
+from alfred.domain.attachment_models import AttachmentFilingTarget, DraftAttachmentSummary
 from alfred.domain.calendar_models import (
     CalendarConfig,
     EvolutionProposalRecord,
@@ -472,6 +472,8 @@ class InboxTriageDecision(BaseModel):
     skipped_pre_filter: bool = False
     keep_in_inbox: bool = False
     attachments_to_save: list[AttachmentFilingTarget] = Field(default_factory=list)
+    draft_attachments: list[DraftAttachmentSummary] = Field(default_factory=list)
+    draft_attachment_warning: str = ""
 
 
 class CalendarEventItem(BaseModel):

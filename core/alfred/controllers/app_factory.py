@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from alfred.domain.models import AlfredPaths, AlfredSettings
 from alfred.repositories.state_store import StateStore
+from alfred.services.agy_housekeeping_service import AgyHousekeepingService
 from alfred.services.agy_session_manager import AgySessionManager
 from alfred.services.calendar_service import CalendarService
 from alfred.services.contacts_service import ContactsService
@@ -104,21 +105,11 @@ def build_cli_controller(
 
 
 def _assemble_controller(
-    controller_cls: type[CliController],
-    paths: AlfredPaths,
-    settings: AlfredSettings,
-    store: StateStore,
-    oauth: GoogleOAuthService,
-    mcp_client: WorkspaceMcpClient,
-    drive: DriveService,
-    knowledge: KnowledgeService,
-    gmail: GmailService,
-    calendar: Any,
-    tasks: Any,
-    contacts: Any,
-    suite: GoogleWorkspaceSuiteService,
-    agy: AgySessionManager,
-    overrides: dict[str, Any],
+    controller_cls: type[CliController], paths: AlfredPaths, settings: AlfredSettings,
+    store: StateStore, oauth: GoogleOAuthService, mcp_client: WorkspaceMcpClient,
+    drive: DriveService, knowledge: KnowledgeService, gmail: GmailService,
+    calendar: Any, tasks: Any, contacts: Any, suite: GoogleWorkspaceSuiteService,
+    agy: AgySessionManager, overrides: dict[str, Any],
 ) -> CliController:
     """Finish wiring higher-level orchestration services and construct CliController."""
     workspaces: WorkspaceService = overrides.get("workspace_service") or WorkspaceService(
@@ -128,9 +119,12 @@ def _assemble_controller(
     attachment_bridge = overrides.get("attachment_bridge") or GmailDriveBridgeService(
         settings, store, gmail, drive
     )
+    draft_composer = overrides.get("draft_composer") or GmailDraftComposerService(
+        settings, gmail, drive
+    )
     inbox = overrides.get("inbox_service") or InboxTriageService(
         store, gmail, knowledge, drive, agy, calendar_service=cal_for_inbox,
-        settings=settings, attachment_bridge=attachment_bridge,
+        settings=settings, attachment_bridge=attachment_bridge, draft_composer=draft_composer,
     )
     drive_gov = overrides.get("drive_governance_service") or DriveGovernanceService(
         settings, store, drive, mcp_client=mcp_client
@@ -138,8 +132,12 @@ def _assemble_controller(
     drive_watcher = overrides.get("drive_watcher_service") or DriveWatcherService(
         paths, settings, store, drive, drive_gov, knowledge, agy
     )
+    housekeeping = overrides.get("housekeeping_service") or AgyHousekeepingService(
+        paths, settings, store, agy_manager=agy
+    )
     routines = overrides.get("routine_service") or RoutineService(
-        paths, settings, store, inbox, drive, agy, drive_watcher_service=drive_watcher
+        paths, settings, store, inbox, drive, agy,
+        drive_watcher_service=drive_watcher, housekeeping_service=housekeeping,
     )
     evolve = overrides.get("evolve_service") or EvolveWorktreeService(paths, settings, store)
     delegation = overrides.get("delegation_service") or DelegationService(
@@ -148,9 +146,6 @@ def _assemble_controller(
     onboarding = overrides.get("onboarding_service") or OnboardingService(paths, settings, store)
     signature = overrides.get("signature_service") or SignatureVaultService(paths, settings, store)
     mcp = overrides.get("mcp_service") or McpBridgeService(paths, settings, store, agy, knowledge)
-    draft_composer = overrides.get("draft_composer") or GmailDraftComposerService(
-        settings, gmail, drive
-    )
     return controller_cls(
         knowledge_service=knowledge, drive_service=drive, inbox_service=inbox,
         calendar_service=calendar, evolve_service=evolve, state_store=store,
@@ -161,4 +156,5 @@ def _assemble_controller(
         signature_service=signature, mcp_service=mcp, paths=paths,
         attachment_bridge=overrides.get("attachment_bridge"), draft_composer=draft_composer,
         drive_governance_service=drive_gov, drive_watcher_service=drive_watcher,
+        housekeeping_service=housekeeping,
     )

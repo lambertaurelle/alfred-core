@@ -6,7 +6,11 @@ import re
 import shlex
 from collections.abc import Sequence
 
-from alfred.domain.attachment_models import AttachmentFilingTarget, CognitiveTriageDirectives
+from alfred.domain.attachment_models import (
+    AttachmentFilingTarget,
+    CognitiveTriageDirectives,
+    DraftAttachmentSummary,
+)
 from alfred.domain.calendar_models import CalendarTriageAction
 from alfred.domain.models import (
     EmailMessage,
@@ -168,6 +172,23 @@ def _render_attachment_filing_lines(
     return "".join(lines)
 
 
+def _format_draft_meta_lines(
+    cc_addrs: Sequence[str],
+    draft_attachments: Sequence[DraftAttachmentSummary],
+    draft_attachment_warning: str,
+) -> tuple[str, str, str]:
+    """Render optional Cc line, attached Drive files line, and warning callout."""
+    cc_line = f"- **Cc**: `{', '.join(cc_addrs)}`\n" if cc_addrs else ""
+    att_line = ""
+    if draft_attachments:
+        items = ", ".join(f"`{a.filename}` (`{a.drive_file_id}`)" for a in draft_attachments)
+        att_line = f"- **Attached Drive files**: {items}\n"
+    warn_block = (
+        f"\n> [!WARNING]\n> {draft_attachment_warning}\n" if draft_attachment_warning else ""
+    )
+    return (cc_line, att_line, warn_block)
+
+
 def render_draft_reply_plan(
     reply_to: str,
     reply_subject: str,
@@ -179,6 +200,9 @@ def render_draft_reply_plan(
     suspicious_injection: bool = False,
     *,
     keep_in_inbox: bool = False,
+    cc_addrs: Sequence[str] = (),
+    draft_attachments: Sequence[DraftAttachmentSummary] = (),
+    draft_attachment_warning: str = "",
 ) -> str:
     """Render the Blocking Gate implementation_plan.md for DRAFT_REPLY.
 
@@ -192,9 +216,15 @@ def render_draft_reply_plan(
         needs_orchestrator_study: Whether post-Proceed triggers Orchestrator Carbon study.
         suspicious_injection: Whether EmailSanitizer flagged prompt-injection cues.
         keep_in_inbox: When True, append --keep-in-inbox to prevent Gmail archival.
+        cc_addrs: Optional validated Cc email addresses included on the draft.
+        draft_attachments: Optional attached Google Drive file summaries.
+        draft_attachment_warning: Optional fallback warning if Drive attachment failed.
     """
     sec_banner, orch_block = _security_and_orchestrator_banners(
         needs_orchestrator_study, suspicious_injection
+    )
+    cc_line, att_line, warn_block = _format_draft_meta_lines(
+        cc_addrs, draft_attachments, draft_attachment_warning
     )
     th_line = f"- **Gmail Thread**: `{thread_id}`\n" if thread_id else ""
     th_flag = f" --thread-id {shlex.quote(thread_id)}" if thread_id else ""
@@ -210,10 +240,12 @@ def render_draft_reply_plan(
     )
     return (
         f"# Gmail Draft Reply (`DRAFT_REPLY`)\n"
-        f"{sec_banner}\n"
+        f"{sec_banner}{warn_block}\n"
         f"- **To (pinned)**: `{reply_to}`\n"
+        f"{cc_line}"
         f"- **Subject**: {reply_subject}\n"
         f"- **Gmail Draft ID**: `{draft_id}`\n"
+        f"{att_line}"
         f"{th_line}\n"
         f"## Proposed Draft (Editable via Inline Comments)\n\n"
         f"```text\n{draft_body}\n```\n"
@@ -222,6 +254,65 @@ def render_draft_reply_plan(
         f"## Post-Approval Execution (`Proceed`)\n"
         f"{exec_line}"
     )
+
+
+def _render_action_draft_and_completion(
+    msg: EmailMessage,
+    keep_in_inbox: bool,
+    archive_by_default: bool,
+    draft_id: str | None,
+    draft_body: str | None,
+    reply_to: str,
+    cc_addrs: Sequence[str],
+    draft_attachments: Sequence[DraftAttachmentSummary],
+    draft_attachment_warning: str,
+) -> tuple[str, str]:
+    """Render optional pre-created v1 draft section and post-approval Gmail completion line."""
+    cc_line, att_line, warn_block = _format_draft_meta_lines(
+        cc_addrs, draft_attachments, draft_attachment_warning
+    )
+    if draft_id and draft_id != "SKIPPED_DISABLED":
+        to_line = f"- **To (pinned)**: `{reply_to}`\n" if reply_to else ""
+        body_txt = draft_body or ""
+        draft_sec = (
+            f"\n## Pre-Created Gmail Draft v1 (Editable Before Sending)\n"
+            f"{warn_block}"
+            f"{to_line}{cc_line}"
+            f"- **Gmail Draft ID**: `{draft_id}`\n"
+            f"{att_line}\n"
+            f"```text\n{body_txt}\n```\n"
+        )
+        th_flag = f" --thread-id {shlex.quote(msg.thread_id)}" if msg.thread_id else ""
+        if keep_in_inbox or not archive_by_default:
+            send_cmd = (
+                f"alfred send-draft --draft-id {shlex.quote(draft_id)}{th_flag} --keep-in-inbox"
+            )
+            comp_line = (
+                f"- **Send prepared draft and keep in inbox (`--keep-in-inbox`)**: `{send_cmd}`\n"
+            )
+        else:
+            send_cmd = f"alfred send-draft --draft-id {shlex.quote(draft_id)}{th_flag} --unstar"
+            comp_line = (
+                f"- **Send prepared draft and archive/unstar thread**: `{send_cmd}` "
+                "(specify `--keep-in-inbox` in a comment if needed).\n"
+            )
+        return (draft_sec, comp_line)
+
+    arch_target = (
+        f"--thread-id {shlex.quote(msg.thread_id)}"
+        if msg.thread_id
+        else f"--message-id {shlex.quote(msg.message_id)}"
+    )
+    comp_line = (
+        "- **Keep in Gmail inbox (`--keep-in-inbox`)**: do NOT archive this email in `INBOX`.\n"
+        if keep_in_inbox or not archive_by_default
+        else (
+            f"- **Default Gmail archiving upon completion**: "
+            f"`alfred archive-email {arch_target} --unstar` "
+            "(specify `--keep-in-inbox` in a comment if needed).\n"
+        )
+    )
+    return (warn_block, comp_line)
 
 
 def render_action_required_plan(
@@ -237,6 +328,12 @@ def render_action_required_plan(
     drive_watcher_enabled: bool = False,
     attachments_to_save: Sequence[AttachmentFilingTarget] | None = None,
     archive_by_default: bool = True,
+    draft_id: str | None = None,
+    draft_body: str | None = None,
+    reply_to: str = "",
+    cc_addrs: Sequence[str] = (),
+    draft_attachments: Sequence[DraftAttachmentSummary] = (),
+    draft_attachment_warning: str = "",
 ) -> str:
     """Render the Blocking Gate implementation_plan.md for USER_ACTION_REQUIRED.
 
@@ -252,6 +349,12 @@ def render_action_required_plan(
         drive_watcher_enabled: When True, delegate Drive archival to alfred-drive.
         attachments_to_save: Optional explicit attachment filing targets overriding all-PJ default.
         archive_by_default: Whether Gmail archival is emitted by default when keep_in_inbox=False.
+        draft_id: Optional pre-created v1 Gmail draft identifier for replyable actions.
+        draft_body: Optional pre-created v1 Gmail draft plain-text body.
+        reply_to: Optional firewall-pinned recipient for the pre-created draft.
+        cc_addrs: Optional validated Cc addresses on the pre-created draft.
+        draft_attachments: Optional Google Drive attachment summaries on the draft.
+        draft_attachment_warning: Optional fallback warning if Drive attachment failed.
     """
     sec_banner, orch_block = _security_and_orchestrator_banners(
         needs_orchestrator_study, suspicious_injection
@@ -263,19 +366,9 @@ def render_action_required_plan(
         else [AttachmentFilingTarget(filename=fn) for fn in msg.attachment_filenames]
     )
     att_line = _render_attachment_filing_lines(msg, targets, target_doc_id, drive_watcher_enabled)
-    arch_target = (
-        f"--thread-id {shlex.quote(msg.thread_id)}"
-        if msg.thread_id
-        else f"--message-id {shlex.quote(msg.message_id)}"
-    )
-    arch_line = (
-        "- **Keep in Gmail inbox (`--keep-in-inbox`)**: do NOT archive this email in `INBOX`.\n"
-        if keep_in_inbox or not archive_by_default
-        else (
-            f"- **Default Gmail archiving upon completion**: "
-            f"`alfred archive-email {arch_target} --unstar` "
-            "(specify `--keep-in-inbox` in a comment if needed).\n"
-        )
+    draft_sec, comp_line = _render_action_draft_and_completion(
+        msg, keep_in_inbox, archive_by_default, draft_id, draft_body,
+        reply_to, cc_addrs, draft_attachments, draft_attachment_warning,
     )
     return (
         f"# User Action Required (`USER_ACTION_REQUIRED`)\n"
@@ -287,12 +380,13 @@ def render_action_required_plan(
         f"- **Reason**: {reason}\n\n"
         f"## Full Research Brief & Gathered Context\n"
         f"{bullets}\n"
+        f"{draft_sec}"
         f"{cal_section}"
         f"{orch_block}\n"
         f"## Post-Approval Execution (`Proceed`)\n"
         f"- Target reference note: `{target_doc_id}`\n"
         f"{att_line}"
-        f"{arch_line}"
+        f"{comp_line}"
     )
 
 

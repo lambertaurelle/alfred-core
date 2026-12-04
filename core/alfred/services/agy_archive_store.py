@@ -95,6 +95,7 @@ class AgyArchiveStore:
         title: str,
         archived: bool = False,
         timestamp_iso: str | None = None,
+        preserve_db_mtime: bool = False,
     ) -> Path | None:
         """Write annotations/<conv_id>.pbtxt and sync SQLite summary title (active or archived).
 
@@ -103,6 +104,7 @@ class AgyArchiveStore:
             title: Clean human-readable sidebar title.
             archived: True to archive conversation, False to keep active in sidebar.
             timestamp_iso: Optional explicit ISO-8601 timestamp.
+            preserve_db_mtime: When True, do not touch conversations/<conv_id>.db mtime.
         """
         if not self._is_real_conv_id(conv_id):
             return None
@@ -118,8 +120,9 @@ class AgyArchiveStore:
             format_annotations_pbtxt(clean_title, archived=archived, timestamp_iso=timestamp_iso),
         )
         self._update_summary_db_title(conv_id, clean_title, archived=archived)
-        with contextlib.suppress(OSError):
-            os.utime(conv_db, None)
+        if not preserve_db_mtime:
+            with contextlib.suppress(OSError):
+                os.utime(conv_db, None)
         return pbtxt_path
 
     def archive_conversation(
@@ -127,6 +130,7 @@ class AgyArchiveStore:
         conv_id: str,
         title: str,
         archived_at_iso: str | None = None,
+        preserve_db_mtime: bool = False,
     ) -> Path | None:
         """Write archived annotations/<conv_id>.pbtxt and sync SQLite summary title.
 
@@ -134,10 +138,23 @@ class AgyArchiveStore:
             conv_id: Target Antigravity conversation UUID.
             title: Display title for the archived conversation.
             archived_at_iso: Optional ISO-8601 archival timestamp.
+            preserve_db_mtime: When True, preserve the historical .db mtime for retention aging.
         """
         return self.set_conversation_title(
-            conv_id, title=title, archived=True, timestamp_iso=archived_at_iso
+            conv_id,
+            title=title,
+            archived=True,
+            timestamp_iso=archived_at_iso,
+            preserve_db_mtime=preserve_db_mtime,
         )
+
+    def delete_summary_rows(self, conv_ids: list[str]) -> None:
+        """Delete conversation IDs from conversation_summaries and conversations_fts.
+
+        Args:
+            conv_ids: Safe Antigravity conversation UUIDs to purge from SQLite.
+        """
+        self._delete_summary_rows(conv_ids)
 
     def snapshot_summary_conversation_ids(self) -> set[str] | None:
         """Return indexed conversation IDs, or None when conversation_summaries.db fails."""

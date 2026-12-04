@@ -57,6 +57,15 @@ class AttachmentFilingTarget(BaseModel):
     target_name: str = ""
 
 
+class DraftDriveAttachmentTarget(BaseModel):
+    """Directive targeting a single Google Drive file for v1 Gmail draft attachment."""
+
+    model_config = ConfigDict(frozen=True)
+
+    drive_file_id: str
+    attachment_name: str = ""
+
+
 class CognitiveTriageDirectives(BaseModel):
     """Validated triage directives extracted from Agy cognitive classification."""
 
@@ -67,6 +76,8 @@ class CognitiveTriageDirectives(BaseModel):
     research_brief: list[str] = Field(default_factory=list)
     attachments_specified: bool = False
     attachments_to_save: list[AttachmentFilingTarget] = Field(default_factory=list)
+    draft_drive_attachments: list[DraftDriveAttachmentTarget] = Field(default_factory=list)
+    draft_cc: list[str] = Field(default_factory=list)
 
 
 class MimeAttachmentPayload(BaseModel):

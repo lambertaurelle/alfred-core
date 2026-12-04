@@ -5,9 +5,14 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
+from email.utils import parseaddr
 from pathlib import Path
 
-from alfred.domain.attachment_models import AttachmentFilingTarget, CognitiveTriageDirectives
+from alfred.domain.attachment_models import (
+    AttachmentFilingTarget,
+    CognitiveTriageDirectives,
+    DraftDriveAttachmentTarget,
+)
 from alfred.domain.calendar_models import (
     CalendarActionIntent,
     CalendarSlotProposal,
@@ -25,14 +30,7 @@ ERROR_ENVELOPE_STATUSES = frozenset(
 COGNITIVE_TRIAGE_SCHEMA: dict[str, object] = {
     "type": "object",
     "properties": {
-        "output_type": {
-            "type": "string",
-            "enum": [
-                InboxOutputType.SILENT_NO_ACTION.value,
-                InboxOutputType.DRAFT_REPLY.value,
-                InboxOutputType.USER_ACTION_REQUIRED.value,
-            ],
-        },
+        "output_type": {"type": "string", "enum": [e.value for e in InboxOutputType]},
         "reason": {"type": "string"},
         "draft_body": {"type": "string"},
         "needs_orchestrator_study": {"type": "boolean"},
@@ -51,17 +49,23 @@ COGNITIVE_TRIAGE_SCHEMA: dict[str, object] = {
                 "additionalProperties": False,
             },
         },
+        "draft_drive_attachments": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "drive_file_id": {"type": "string"},
+                    "attachment_name": {"type": "string"},
+                },
+                "required": ["drive_file_id"],
+                "additionalProperties": False,
+            },
+        },
+        "draft_cc": {"type": "array", "items": {"type": "string"}},
         "calendar_action": {
             "type": "object",
             "properties": {
-                "intent": {
-                    "type": "string",
-                    "enum": [
-                        CalendarActionIntent.NONE.value,
-                        CalendarActionIntent.CREATE_HOLD.value,
-                        CalendarActionIntent.CONFIRM_EVENT.value,
-                    ],
-                },
+                "intent": {"type": "string", "enum": [e.value for e in CalendarActionIntent]},
                 "slots": {
                     "type": "array",
                     "items": {
@@ -122,6 +126,7 @@ def build_cognitive_triage_prompt(
     user_addresses: frozenset[str] = frozenset(),
     calendar_context: str = "",
     paths: AlfredPaths | None = None,
+    drive_candidates: str = "",
 ) -> str:
     """Build a nonce-spotlighted cognitive triage prompt for agy --print (Gemini 4 Hydrogen (High)).
 
@@ -131,6 +136,7 @@ def build_cognitive_triage_prompt(
         user_addresses: Optional authenticated owner email addresses.
         calendar_context: Optional full-horizon primary calendar and [HOLD] snapshot.
         paths: Optional AlfredPaths enabling Markdown prompt template & custom rule loading.
+        drive_candidates: Optional formatted candidate Google Drive files for v1 draft attachments.
     """
     ref_context, identity_line, spotlighted = _prepare_triage_prompt_inputs(
         msg, docs, user_addresses
@@ -138,19 +144,26 @@ def build_cognitive_triage_prompt(
     if paths is not None:
         loader = PromptTemplateLoader(paths)
         custom_rules = loader.load_custom_inbox_rules() or "(No custom rules)"
-        return loader.render(
+        rendered = loader.render(
             "inbox_triage.md",
             {
                 "knowledge_frontmatters": ref_context,
                 "custom_inbox_rules": custom_rules,
                 "calendar_snapshot": calendar_context or "(No upcoming events)",
+                "drive_candidates": drive_candidates or "(No matching Google Drive files)",
                 "spotlighted_email": f"{identity_line}{spotlighted}",
             },
         )
+        if drive_candidates and drive_candidates not in rendered:
+            return f"{rendered}\n\n## Candidate Google Drive Files\n{drive_candidates}"
+        return rendered
     cal_block = (
         f"\nPrimary Calendar (All Future Events — Unlimited Horizon):\n{calendar_context}\n"
         if calendar_context
         else ""
+    )
+    drv_block = (
+        f"\nCandidate Google Drive Files:\n{drive_candidates}\n" if drive_candidates else ""
     )
     return (
         "JSON classifier mode (no implementation_plan.md artifact, zero tool calls). "
@@ -160,7 +173,8 @@ def build_cognitive_triage_prompt(
         "confirmation missing from the calendar, populate calendar_action.intent='CONFIRM_EVENT' "
         "with attendees=[] and send_invites=false for merchants/ticketing (default +1h duration "
         "when end time is missing).\n\n"
-        f"{identity_line}{spotlighted}\n{cal_block}\nTier-2 Reference Docs:\n{ref_context}"
+        f"{identity_line}{spotlighted}\n{cal_block}{drv_block}\n"
+        f"Tier-2 Reference Docs:\n{ref_context}"
     )
 
 
@@ -339,6 +353,106 @@ def _resolve_directive_filename(
     return raw_fn
 
 
+_SAFE_EMAIL_RE = re.compile(r"^[^@\s<>\"']+@[a-z0-9._-]+\.[a-z]{2,}$")
+
+
+def _has_control_chars(raw: str) -> bool:
+    """Return True when raw contains any C0, C1, CR, LF, or NUL control character."""
+    return any(ord(ch) < 32 or (0x7F <= ord(ch) <= 0x9F) for ch in raw)
+
+
+def _sanitize_drive_file_id(raw_id: str) -> str:
+    """Sanitize a Drive file ID from cognitive triage, returning empty string if unsafe."""
+    if _has_control_chars(raw_id):
+        return ""
+    cleaned = INVISIBLE_UNICODE_RE.sub("", raw_id).replace("`", "").strip()
+    bad_tokens = ("..", "/", "\\", "\uff0f", "\u2215")
+    if (
+        not cleaned
+        or any(tok in cleaned for tok in bad_tokens)
+        or any(ch.isspace() for ch in cleaned)
+        or Path(cleaned).name != cleaned
+        or cleaned in {".", ".."}
+    ):
+        return ""
+    return cleaned
+
+
+def _parse_draft_drive_attachments(raw_drv: object) -> list[DraftDriveAttachmentTarget]:
+    """Parse and deduplicate safe DraftDriveAttachmentTarget items from cognitive JSON."""
+    if not isinstance(raw_drv, list):
+        return []
+    targets: list[DraftDriveAttachmentTarget] = []
+    seen_ids: set[str] = set()
+    for item in raw_drv:
+        if not isinstance(item, Mapping):
+            continue
+        raw_fid = item.get("drive_file_id")
+        if not isinstance(raw_fid, str):
+            continue
+        fid = _sanitize_drive_file_id(raw_fid)
+        if not fid or fid in seen_ids:
+            continue
+        raw_name = item.get("attachment_name")
+        if isinstance(raw_name, str) and _has_control_chars(raw_name):
+            continue
+        att_name = (
+            _sanitize_directive_target_name(raw_name)
+            if isinstance(raw_name, str) and raw_name.strip()
+            else ""
+        )
+        seen_ids.add(fid)
+        targets.append(DraftDriveAttachmentTarget(drive_file_id=fid, attachment_name=att_name))
+    return targets
+
+
+def _parse_draft_cc(raw_cc: object) -> list[str]:
+    """Parse, normalize, and deduplicate header-safe Cc email addresses from cognitive JSON."""
+    if not isinstance(raw_cc, list):
+        return []
+    cleaned_cc: list[str] = []
+    seen: set[str] = set()
+    for entry in raw_cc:
+        if not isinstance(entry, str) or _has_control_chars(entry):
+            continue
+        _, addr = parseaddr(entry)
+        norm = INVISIBLE_UNICODE_RE.sub("", addr).strip().lower()
+        if _SAFE_EMAIL_RE.fullmatch(norm) and norm not in seen:
+            seen.add(norm)
+            cleaned_cc.append(norm)
+    return cleaned_cc
+
+
+def _parse_attachments_to_save(
+    raw_atts: object,
+    available_filenames: Sequence[str],
+) -> tuple[bool, list[AttachmentFilingTarget]]:
+    """Parse and deduplicate incoming attachment filing targets from cognitive JSON."""
+    att_specified = isinstance(raw_atts, list)
+    if not isinstance(raw_atts, list):
+        return (False, [])
+    canonical_map = {fn.strip().lower(): fn.strip() for fn in available_filenames if fn.strip()}
+    targets: list[AttachmentFilingTarget] = []
+    seen: set[str] = set()
+    for item in raw_atts:
+        if not isinstance(item, Mapping):
+            continue
+        raw_fn = str(item.get("filename") or "").strip()
+        if not raw_fn:
+            continue
+        canon_fn = _resolve_directive_filename(raw_fn, available_filenames, canonical_map)
+        if canon_fn is None or canon_fn.lower() in seen:
+            continue
+        seen.add(canon_fn.lower())
+        parent_id = _strip_control_chars(str(item.get("parent_id") or "")).replace("`", "").strip()
+        raw_target = str(item.get("target_name") or "").strip()
+        target_name = _sanitize_directive_target_name(raw_target) if raw_target else ""
+        targets.append(
+            AttachmentFilingTarget(filename=canon_fn, parent_id=parent_id, target_name=target_name)
+        )
+    return (att_specified, targets)
+
+
 def parse_triage_directives(
     unwrapped: Mapping[str, object],
     available_filenames: Sequence[str] = (),
@@ -358,38 +472,17 @@ def parse_triage_directives(
         if isinstance(raw_brief, list)
         else []
     )
-    raw_atts = unwrapped.get("attachments_to_save")
-    att_specified = isinstance(raw_atts, list)
-    canonical_map = {fn.strip().lower(): fn.strip() for fn in available_filenames if fn.strip()}
-    targets: list[AttachmentFilingTarget] = []
-    seen: set[str] = set()
-    if isinstance(raw_atts, list):
-        for item in raw_atts:
-            if not isinstance(item, Mapping):
-                continue
-            raw_fn = str(item.get("filename") or "").strip()
-            if not raw_fn:
-                continue
-            canon_fn = _resolve_directive_filename(raw_fn, available_filenames, canonical_map)
-            if canon_fn is None:
-                continue
-            key = canon_fn.lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            raw_pid = _strip_control_chars(str(item.get("parent_id") or ""))
-            parent_id = raw_pid.replace("`", "").strip()
-            raw_target = str(item.get("target_name") or "").strip()
-            target_name = _sanitize_directive_target_name(raw_target) if raw_target else ""
-            targets.append(
-                AttachmentFilingTarget(
-                    filename=canon_fn, parent_id=parent_id, target_name=target_name
-                )
-            )
+    att_specified, targets = _parse_attachments_to_save(
+        unwrapped.get("attachments_to_save"), available_filenames
+    )
     return CognitiveTriageDirectives(
         keep_in_inbox=bool(unwrapped.get("keep_in_inbox", False)),
         needs_orchestrator_study=bool(unwrapped.get("needs_orchestrator_study", False)),
         research_brief=brief,
         attachments_specified=att_specified,
         attachments_to_save=targets,
+        draft_drive_attachments=_parse_draft_drive_attachments(
+            unwrapped.get("draft_drive_attachments")
+        ),
+        draft_cc=_parse_draft_cc(unwrapped.get("draft_cc")),
     )

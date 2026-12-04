@@ -25,6 +25,7 @@ from alfred.domain.routine_models import (
 from alfred.repositories.json_repository import atomic_write_text
 from alfred.repositories.state_store import StateStore
 from alfred.services.agy_daemon_sync import DaemonSyncStatus
+from alfred.services.agy_housekeeping_service import AgyHousekeepingService
 from alfred.services.agy_session_manager import AgySessionManager
 from alfred.services.drive_governance_service import DriveGovernanceService
 from alfred.services.drive_service import DriveService
@@ -54,6 +55,7 @@ class RoutineService:
         agy_manager: AgySessionManager | None = None,
         systemctl_runner: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None,
         drive_watcher_service: DriveWatcherService | None = None,
+        housekeeping_service: AgyHousekeepingService | None = None,
     ) -> None:
         """Initialize the V8 periodic routine orchestrator.
 
@@ -66,6 +68,7 @@ class RoutineService:
             agy_manager: Optional Antigravity Web session manager for daemon reconciliation.
             systemctl_runner: Optional subprocess override for systemctl --user invocations.
             drive_watcher_service: Optional 2-speed DriveWatcherService for scope 'drive'.
+            housekeeping_service: Optional AgyHousekeepingService for periodic retention hygiene.
         """
         self._paths = paths
         self._settings = settings
@@ -75,6 +78,7 @@ class RoutineService:
         self._agy = agy_manager
         self._systemctl_runner = systemctl_runner
         self._drive_watcher = drive_watcher_service
+        self._housekeeping = housekeeping_service
 
     def run_routines(
         self,
@@ -117,6 +121,7 @@ class RoutineService:
                 jobs.append(
                     self._run_guarded("instance_drive_backup", self._job_instance_drive_backup)
                 )
+                jobs.append(self._run_guarded("housekeeping", self._job_housekeeping))
             self._record_job_runs(jobs)
             reconcile_routine_oauth_alert(
                 state_store=self._store,
@@ -388,6 +393,27 @@ class RoutineService:
             status=status,
             items_processed=len(uploaded),
             details=f"{len(uploaded)} file(s) backed up",
+        )
+
+    def _job_housekeeping(self) -> RoutineJobRun:
+        """Run Antigravity session, log, worktree, and cache housekeeping when enabled."""
+        if not self._settings.routines.housekeeping_enabled:
+            return RoutineJobRun(
+                job_name="housekeeping", status="SKIPPED_DISABLED",
+                details="routines.housekeeping_enabled is disabled.",
+            )
+        hk = self._housekeeping or AgyHousekeepingService(
+            self._paths, self._settings, self._store, agy_manager=self._agy
+        )
+        rep = hk.run_housekeeping(dry_run=False)
+        total = rep.total_changes()
+        summary = (
+            f"archived={len(rep.archived_conversation_ids)}, "
+            f"deleted={len(rep.deleted_conversation_ids)}, bytes={rep.bytes_reclaimed}"
+        )
+        return RoutineJobRun(
+            job_name="housekeeping", status="OK" if total > 0 else "NO_CHANGES",
+            items_processed=total, details=summary,
         )
 
     def _job_agy_ui_sync(self) -> RoutineJobRun:

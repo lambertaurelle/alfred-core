@@ -85,6 +85,13 @@ routines:
   spawn_agy: true
   cognitive_agy: true
   backup_instance_config_to_drive: true
+  housekeeping_enabled: true
+  agy_archive_after_days: 7
+  agy_delete_after_days: 90
+  agy_cli_log_retention_days: 14
+  prune_merged_worktrees: true
+  prune_old_agy_binaries: true
+  prune_drive_read_cache: true
 
 drive_watcher:
   coalesce_max_files_per_batch: 25
