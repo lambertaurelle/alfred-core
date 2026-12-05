@@ -446,13 +446,12 @@ class InboxTriageService:
         )
         target_doc_id = docs[0].frontmatter.id if docs else "profil_et_contacts_cles"
         eff_action = cal_action or CalendarTriageAction()
-        cal_sec = (
-            render_draft_calendar_section(
-                eff_action, msg.thread_id, msg.message_id, allowlist,
-                keep_in_inbox=eff_dir.keep_in_inbox,
-            ) if feat.calendar_management else ""
+        cal_sec = "" if not feat.calendar_management else render_draft_calendar_section(
+            eff_action, msg.thread_id, msg.message_id, allowlist,
+            keep_in_inbox=eff_dir.keep_in_inbox,
         )
         sel_atts = eff_dir.attachments_to_save if eff_dir.attachments_specified else None
+        mdl = self._settings.models
         plan_md = render_action_required_plan(
             msg, reason, brief_items, target_doc_id, needs_orch, suspicious_injection, cal_sec,
             keep_in_inbox=eff_dir.keep_in_inbox, drive_watcher_enabled=feat.drive_watcher,
@@ -460,8 +459,9 @@ class InboxTriageService:
             archive_by_default=self._settings.archive_processed_emails_by_default,
             draft_id=draft_id, draft_body=draft_body, reply_to=pinned_rcpt if draft_id else "",
             cc_addrs=safe_cc, draft_attachments=draft_atts, draft_attachment_warning=draft_warn,
+            orchestrator_label=mdl.orchestrator_display_name(),
         )
-        prefix = "[Action · Carbon Study]" if needs_orch else "[Action]"
+        prefix = f"[Action · {mdl.orchestrator_short_label()} Study]" if needs_orch else "[Action]"
         session = self._agy.create_session(
             "alfred-inbox", msg.message_id, plan_md, spawn_live,
             title=f"{prefix} {msg.subject}", force_orchestrator=needs_orch,

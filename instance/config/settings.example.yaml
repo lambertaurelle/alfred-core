@@ -23,7 +23,7 @@ identity:
   never_invite_emails: []
 
 models:
-  orchestrator_model: "gemini-pro-orchestrator"
+  orchestrator_model: "gemini-pro-orchestrator-neon"
   light_model: "gemini-4-hydrogen-high"
   light_effort: "high"
   trace_model: "gemini-4-hydrogen-high"

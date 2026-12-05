@@ -1,6 +1,6 @@
 # 🚀 Workspace `alfred-onboard` — Interactive Onboarding & Modular Setup Assistant
 
-> **Model Routing (Brain)**: `gemini-pro-orchestrator` (`Orchestrator (Carbon)`, User-Initiated)  
+> **Model Routing (Brain)**: `gemini-pro-orchestrator-neon` (`Orchestrator (Neon)`, User-Initiated)  
 > **Alfred Root & CLI**: `/root/Alfred` (`${ALFRED_ROOT_DIR:-/root/Alfred}/.venv/bin/alfred`)  
 > **Mandatory Pipeline**: **1. `Read-Only` Diagnostic $\rightarrow$ 2. `implementation_plan.md` Gate $\rightarrow$ 3. `Gemini 4 Hydrogen (High)` Executor (`plan-executor`)**
 

@@ -387,7 +387,7 @@ def test_calendar_service_strips_self_aliases_on_hold_confirm_and_freebusy(tmp_p
 
 
 def test_agy_model_cli_flags_and_repair_session_titles(tmp_path: Path) -> None:
-    """AgySessionManager omits --effort on Carbon, uses --effort high on Hydrogen, & repairs."""
+    """AgySessionManager omits --effort on Neon, uses --effort high on Hydrogen, & repairs."""
     paths = AlfredPaths.from_env(tmp_path)
     store = StateStore(paths)
     agy_dir = tmp_path / "agy_data"
@@ -410,7 +410,7 @@ def test_agy_model_cli_flags_and_repair_session_titles(tmp_path: Path) -> None:
     agy = AgySessionManager(paths, AlfredSettings(), store, antigravity_data_dir=agy_dir)
     for role in ("onboard", "life", "evolve", "alfred-onboard", "alfred-life", "alfred-evolve"):
         flags = agy.build_model_cli_flags(role)
-        assert "--model" in flags and "gemini-pro-orchestrator" in flags and "--effort" not in flags
+        assert flags == ["--model", "gemini-pro-orchestrator-neon"] and "--effort" not in flags
 
     for role in ("inbox", "calendar", "tasks", "alfred-inbox", "alfred-calendar", "alfred-tasks"):
         assert agy.build_model_cli_flags(role) == [

@@ -1,6 +1,6 @@
 # 🎩 Workspace `alfred-life` — Family Office Chief of Staff Hub (User-Initiated & MCP Bridge)
 
-> **Model Routing (Brain)**: `gemini-pro-orchestrator` (`Orchestrator (Carbon)`, User-Initiated or `alfred_life_brain_dump` via Gemini MCP)  
+> **Model Routing (Brain)**: `gemini-pro-orchestrator-neon` (`Orchestrator (Neon)`, User-Initiated or `alfred_life_brain_dump` via Gemini MCP)  
 > **Alfred Root & CLI**: `/root/Alfred` (`${ALFRED_ROOT_DIR:-/root/Alfred}/.venv/bin/alfred`)  
 > **Mandatory Pipeline**: **1. Adaptive `Read-Only` Research $\rightarrow$ 2. `implementation_plan.md` Gate $\rightarrow$ 3. `Gemini 4 Hydrogen (High)` Executor (`plan-executor`)**
 

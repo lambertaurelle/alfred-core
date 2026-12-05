@@ -460,7 +460,7 @@ def materialize_draft_reply_decision(
         cal_action: Optional CalendarTriageAction.
         allowlist: Effective [HOLD] allowlist emails.
         spawn_live: Whether live Agy Gate spawning is enabled.
-        needs_orch: Whether Orchestrator Carbon study is requested.
+        needs_orch: Whether Brain Orchestrator (Orchestrator (Neon) by default) study is requested.
         suspicious_injection: Whether prompt-injection cues were detected.
         directives: Validated CognitiveTriageDirectives from cognitive triage.
         draft_composer: Optional GmailDraftComposerService for multipart Drive/Cc drafts.

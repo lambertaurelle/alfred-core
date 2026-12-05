@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -119,7 +120,7 @@ class _E2EGmailScheduleClient:
 
 
 def test_e2e_settings_examples_declare_carbon_hydrogen_and_priority_allowlists() -> None:
-    """Verify both settings.example.yaml files declare Carbon/Hydrogen defaults & allowlists."""
+    """Verify both settings.example.yaml files declare Neon/Hydrogen defaults & allowlists."""
     example_paths = (
         WORKTREE_ROOT / "core" / "config" / "settings.example.yaml",
         WORKTREE_ROOT / "instance" / "config" / "settings.example.yaml",
@@ -128,7 +129,7 @@ def test_e2e_settings_examples_declare_carbon_hydrogen_and_priority_allowlists()
         raw = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
         assert isinstance(raw, dict), f"Invalid YAML in {yaml_path}"
         models = raw["models"]
-        assert models["orchestrator_model"] == "gemini-pro-orchestrator"
+        assert models["orchestrator_model"] == "gemini-pro-orchestrator-neon"
         assert models["light_model"] == "gemini-4-hydrogen-high"
         assert models["light_effort"] == "high"
         assert models["trace_model"] == "gemini-4-hydrogen-high"
@@ -140,7 +141,7 @@ def test_e2e_settings_examples_declare_carbon_hydrogen_and_priority_allowlists()
 
 
 def test_e2e_cognitive_triage_prompt_renders_hydrogen_carbon_and_conflict_rules() -> None:
-    """Verify build_cognitive_triage_prompt references Hydrogen/Carbon and conflict checks."""
+    """Verify build_cognitive_triage_prompt references Hydrogen/Neon and conflict checks."""
     msg = EmailMessage(
         message_id="m_prompt_1",
         thread_id="th_prompt_1",
@@ -156,9 +157,11 @@ def test_e2e_cognitive_triage_prompt_renders_hydrogen_carbon_and_conflict_rules(
         calendar_context="2026-12-22 (All-day): Family Vacation",
         paths=AlfredPaths.from_env(WORKTREE_ROOT),
     )
-    assert "Gemini 4 Hydrogen (High)" in rendered or "Hydrogen" in rendered
-    assert "Orchestrator (Carbon)" in rendered or "Orchestrator Carbon" in rendered
-    assert "orchestrator-neon" not in rendered.lower()
+    assert "Gemini 4 Hydrogen (High)" in rendered
+    assert "Orchestrator (Neon)" in rendered
+    assert "gemini-pro-orchestrator-neon" in rendered
+    assert "orchestrator (carbon)" not in rendered.lower()
+    assert re.search(r"gemini-pro-orchestrator(?!-neon)", rendered.lower()) is None
     assert "CONFIRM_EVENT" in rendered and "CREATE_HOLD" in rendered
     lowered = rendered.lower()
     assert "all-day" in lowered
@@ -167,46 +170,45 @@ def test_e2e_cognitive_triage_prompt_renders_hydrogen_carbon_and_conflict_rules(
 
 
 def test_e2e_templates_manifests_and_docs_purge_neon_for_hydrogen() -> None:
-    """Verify prompt templates, plan-executor, root docs, and workspace AGENTS.md use Hydrogen."""
-    operational_ws = (
-        "alfred-onboard",
-        "alfred-life",
-        "alfred-inbox",
-        "alfred-calendar",
-        "alfred-tasks",
-        "alfred-drive",
+    """Verify Brain/escalation/root docs route to Neon while Muscle files stay Hydrogen-only."""
+    inbox_ws = "core/workspaces/alfred-inbox/AGENTS.md"
+    brain_and_root_docs = (
+        "core/templates/prompts/inbox_triage.md",
+        "core/templates/prompts/inbox_gate_complex.md",
+        "AGENTS.md",
+        "README.md",
+        "docs/SPEC.md",
+        "core/workspaces/alfred-onboard/AGENTS.md",
+        "core/workspaces/alfred-life/AGENTS.md",
+        "core/workspaces/alfred-evolve/AGENTS.md",
+        inbox_ws,
     )
-    ws_manifests = [
-        WORKTREE_ROOT / "core" / "workspaces" / ws / "AGENTS.md" for ws in operational_ws
-    ]
-    checked_files = [
-        WORKTREE_ROOT / "core" / "templates" / "prompts" / "inbox_gate_simple.md",
-        WORKTREE_ROOT / "core" / "templates" / "prompts" / "inbox_gate_complex.md",
-        WORKTREE_ROOT / ".agents" / "agents" / "plan-executor.md",
-        WORKTREE_ROOT / "AGENTS.md",
-        WORKTREE_ROOT / "README.md",
-        *ws_manifests,
-        WORKTREE_ROOT / "core" / "workspaces" / "alfred-evolve" / "AGENTS.md",
-    ]
-    for path in checked_files:
-        low = path.read_text(encoding="utf-8").lower()
-        assert "gemini-pro-orchestrator-neon" not in low, f"Legacy Neon ID remains in {path}"
-        assert "orchestrator (neon)" not in low, f"Legacy Neon reference remains in {path}"
-        assert "model: flash" not in low, f"Legacy 'model: flash' remains in {path}"
+    for rel_path in brain_and_root_docs:
+        low = (WORKTREE_ROOT / rel_path).read_text(encoding="utf-8").lower()
+        assert "orchestrator (neon)" in low or "gemini-pro-orchestrator-neon" in low, rel_path
+        if rel_path != inbox_ws:
+            assert "gemini-pro-orchestrator-neon" in low, rel_path
+        assert re.search(r"gemini-pro-orchestrator(?!-neon)", low) is None, rel_path
+        assert "orchestrator (carbon)" not in low, rel_path
+        assert "orchestrator carbon" not in low, rel_path
+        assert "model: flash" not in low, rel_path
 
-    must_mention_hydrogen = [
-        WORKTREE_ROOT / "core" / "templates" / "prompts" / "inbox_gate_simple.md",
-        WORKTREE_ROOT / "core" / "templates" / "prompts" / "inbox_gate_complex.md",
-        WORKTREE_ROOT / ".agents" / "agents" / "plan-executor.md",
-        WORKTREE_ROOT / "AGENTS.md",
-        WORKTREE_ROOT / "README.md",
-        *ws_manifests,
-    ]
-    for path in must_mention_hydrogen:
-        text = path.read_text(encoding="utf-8")
-        assert (
-            "Gemini 4 Hydrogen (High)" in text or "gemini-4-hydrogen-high" in text
-        ), f"Expected Hydrogen routing reference in {path}"
+    muscle_only_files = (
+        "core/templates/prompts/inbox_gate_simple.md",
+        ".agents/agents/plan-executor.md",
+        ".agents/agents/drive-custodian.md",
+        "core/workspaces/alfred-calendar/AGENTS.md",
+        "core/workspaces/alfred-tasks/AGENTS.md",
+        "core/workspaces/alfred-drive/AGENTS.md",
+    )
+    for rel_path in muscle_only_files:
+        text = (WORKTREE_ROOT / rel_path).read_text(encoding="utf-8")
+        low = text.lower()
+        assert "Gemini 4 Hydrogen (High)" in text or "gemini-4-hydrogen-high" in text, rel_path
+        assert "gemini-pro-orchestrator" not in low, rel_path
+        assert "orchestrator (neon)" not in low, rel_path
+        assert "orchestrator (carbon)" not in low, rel_path
+        assert "model: flash" not in low, rel_path
 
 
 def _build_schedule_raw_payload(pdf_bytes: bytes) -> dict[str, Any]:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from email.utils import formataddr, parseaddr
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 FEATURE_OAUTH_MAP: dict[str, tuple[str, ...]] = {
     "drive_knowledge_sync": ("https://www.googleapis.com/auth/drive",),
@@ -51,6 +51,20 @@ FEATURE_GCP_APIS_MAP: dict[str, tuple[str, ...]] = {
 }
 
 ORCHESTRATOR_WORKSPACE_ROLES: frozenset[str] = frozenset({"onboard", "life", "evolve"})
+
+_ORCHESTRATOR_SHORT_LABELS: dict[str, str] = {
+    "gemini-pro-orchestrator-neon": "Neon",
+    "gemini-pro-orchestrator": "Carbon",
+    "gemini-pro-orchestrator-argon": "Argon",
+}
+
+
+def _clean_model_id(raw_val: object, default: str) -> str:
+    """Return stripped non-empty model identifier or fall back to default when blank."""
+    if raw_val is None:
+        return default
+    cleaned = str(raw_val).strip()
+    return cleaned or default
 
 
 def _normalize_sender_list(raw_val: object) -> list[str]:
@@ -237,11 +251,28 @@ class ModelRoutingConfig(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    orchestrator_model: str = "gemini-pro-orchestrator"
+    orchestrator_model: str = "gemini-pro-orchestrator-neon"
     light_model: str = "gemini-4-hydrogen-high"
     light_effort: str = "high"
     trace_model: str = "gemini-4-hydrogen-high"
     trace_effort: str = "high"
+
+    @field_validator("orchestrator_model", "light_model", "trace_model", mode="before")
+    @classmethod
+    def _normalize_model_id(cls, value: object, info: ValidationInfo) -> str:
+        """Strip whitespace and apply default Neon/Hydrogen model ID when blank."""
+        default = (
+            "gemini-pro-orchestrator-neon"
+            if info.field_name == "orchestrator_model"
+            else "gemini-4-hydrogen-high"
+        )
+        return _clean_model_id(value, default)
+
+    @field_validator("light_effort", "trace_effort", mode="before")
+    @classmethod
+    def _normalize_effort(cls, value: object) -> str:
+        """Normalize effort flags while preserving explicit empty string disabling."""
+        return "" if value is None else str(value).strip()
 
     @classmethod
     def from_dict(cls, raw: object) -> ModelRoutingConfig:
@@ -255,16 +286,19 @@ class ModelRoutingConfig(BaseModel):
         """
         if not isinstance(raw, dict):
             return cls()
+        raw_le, raw_te = raw.get("light_effort", "high"), raw.get("trace_effort", "high")
         return cls(
-            orchestrator_model=str(raw.get("orchestrator_model", "gemini-pro-orchestrator")),
-            light_model=str(raw.get("light_model", "gemini-4-hydrogen-high")),
-            light_effort=str(raw.get("light_effort", "high")),
-            trace_model=str(raw.get("trace_model", "gemini-4-hydrogen-high")),
-            trace_effort=str(raw.get("trace_effort", "high")),
+            orchestrator_model=_clean_model_id(
+                raw.get("orchestrator_model"), "gemini-pro-orchestrator-neon"
+            ),
+            light_model=_clean_model_id(raw.get("light_model"), "gemini-4-hydrogen-high"),
+            light_effort="" if raw_le is None else str(raw_le).strip(),
+            trace_model=_clean_model_id(raw.get("trace_model"), "gemini-4-hydrogen-high"),
+            trace_effort="" if raw_te is None else str(raw_te).strip(),
         )
 
     def is_brain_workspace(self, workspace_or_role: str) -> bool:
-        """Return True when workspace_or_role maps to a Carbon Brain workspace role.
+        """Return True when workspace_or_role maps to a Brain orchestrator workspace role.
 
         Args:
             workspace_or_role: Role ('life', 'evolve', 'onboard'...) or slug ('alfred-life').
@@ -276,6 +310,16 @@ class ModelRoutingConfig(BaseModel):
         if role.startswith("alfred-"):
             role = role[7:]
         return role in ORCHESTRATOR_WORKSPACE_ROLES
+
+    def orchestrator_short_label(self) -> str:
+        """Return short family label ('Neon', 'Carbon', 'Argon', or 'Orchestrator')."""
+        norm = _clean_model_id(self.orchestrator_model, "gemini-pro-orchestrator-neon").lower()
+        return _ORCHESTRATOR_SHORT_LABELS.get(norm, "Orchestrator")
+
+    def orchestrator_display_name(self) -> str:
+        """Return display name ('Orchestrator (<Family>)' or 'Orchestrator')."""
+        short = self.orchestrator_short_label()
+        return f"Orchestrator ({short})" if short != "Orchestrator" else "Orchestrator"
 
     def resolve_for_workspace(
         self, workspace_or_role: str, force_orchestrator: bool = False
@@ -290,7 +334,10 @@ class ModelRoutingConfig(BaseModel):
             Tuple of (agy_model_id, optional_effort_flag).
         """
         is_brain = force_orchestrator or self.is_brain_workspace(workspace_or_role)
-        model = self.orchestrator_model if is_brain else self.light_model
+        default_model = "gemini-pro-orchestrator-neon" if is_brain else "gemini-4-hydrogen-high"
+        model = _clean_model_id(
+            self.orchestrator_model if is_brain else self.light_model, default_model
+        )
         if "orchestrator" in model.lower():
             return (model, None)
         effort = None if is_brain else (self.light_effort.strip() or None)
@@ -302,9 +349,10 @@ class ModelRoutingConfig(BaseModel):
         Returns:
             Tuple of (trace_model_id, optional_effort_flag).
         """
-        if "orchestrator" in self.trace_model.lower():
-            return (self.trace_model, None)
-        return (self.trace_model, self.trace_effort.strip() or None)
+        model = _clean_model_id(self.trace_model, "gemini-4-hydrogen-high")
+        if "orchestrator" in model.lower():
+            return (model, None)
+        return (model, self.trace_effort.strip() or None)
 
 
 class InboxFilterConfig(BaseModel):

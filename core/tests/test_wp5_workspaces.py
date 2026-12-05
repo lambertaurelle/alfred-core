@@ -204,7 +204,12 @@ def test_workspace_service_offline_fallback_without_agy_binary(tmp_path: Path) -
     svc = WorkspaceService(paths, settings, agy, projects_dir=projects_dir)
     statuses = svc.init_workspaces(prune_legacy=False)
     assert len(statuses) == 7
-    life_status = next(s for s in statuses if s.role == "life")
+    by_role = {s.role: s for s in statuses}
+    for brain_role in ("onboard", "life", "evolve"):
+        assert by_role[brain_role].default_model == "gemini-pro-orchestrator-neon"
+    for muscle_role in ("inbox", "calendar", "tasks", "drive"):
+        assert by_role[muscle_role].default_model == "gemini-4-hydrogen-high"
+    life_status = by_role["life"]
     assert life_status.project_name == "mon-life" and life_status.created is True
     saved = json.loads((projects_dir / f"{life_status.project_id}.json").read_text("utf-8"))
     assert saved["name"] == "mon-life"

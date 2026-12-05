@@ -29,6 +29,7 @@ from alfred.services.inbox_booking_detector import (
 def _security_and_orchestrator_banners(
     needs_orchestrator_study: bool,
     suspicious_injection: bool,
+    orchestrator_label: str = "Orchestrator (Neon)",
 ) -> tuple[str, str]:
     """Return optional security caution banner and 2-speed Orchestrator study block."""
     sec = (
@@ -38,9 +39,10 @@ def _security_and_orchestrator_banners(
         if suspicious_injection
         else ""
     )
+    safe_label = _sanitize_inline_cmd_arg(orchestrator_label) or "Orchestrator (Neon)"
     orch = (
-        "\n## 2-Speed Pipeline (`Orchestrator Carbon` -> `Gemini 4 Hydrogen (High)`)\n"
-        "- After **`Proceed`**, invoke `study-orchestrator` (`Orchestrator Carbon`) "
+        f"\n## 2-Speed Pipeline (`{safe_label}` -> `Gemini 4 Hydrogen (High)`)\n"
+        f"- After **`Proceed`**, invoke `study-orchestrator` (`{safe_label}`) "
         "for deep multi-source research (Drive Tier-3 / history), then apply "
         "approved actions with `plan-executor` (`Gemini 4 Hydrogen (High)`).\n"
         if needs_orchestrator_study
@@ -203,6 +205,7 @@ def render_draft_reply_plan(
     cc_addrs: Sequence[str] = (),
     draft_attachments: Sequence[DraftAttachmentSummary] = (),
     draft_attachment_warning: str = "",
+    orchestrator_label: str = "Orchestrator (Neon)",
 ) -> str:
     """Render the Blocking Gate implementation_plan.md for DRAFT_REPLY.
 
@@ -213,15 +216,16 @@ def render_draft_reply_plan(
         draft_body: Proposed plain-text body.
         cal_section: Optional rendered alfred-calendar [HOLD]/confirmation section.
         thread_id: Optional Gmail threadId archived by default on send-draft.
-        needs_orchestrator_study: Whether post-Proceed triggers Orchestrator Carbon study.
+        needs_orchestrator_study: Whether post-Proceed triggers Brain Orchestrator study.
         suspicious_injection: Whether EmailSanitizer flagged prompt-injection cues.
         keep_in_inbox: When True, append --keep-in-inbox to prevent Gmail archival.
         cc_addrs: Optional validated Cc email addresses included on the draft.
         draft_attachments: Optional attached Google Drive file summaries.
         draft_attachment_warning: Optional fallback warning if Drive attachment failed.
+        orchestrator_label: Display label for the Brain Orchestrator model in banners.
     """
     sec_banner, orch_block = _security_and_orchestrator_banners(
-        needs_orchestrator_study, suspicious_injection
+        needs_orchestrator_study, suspicious_injection, orchestrator_label
     )
     cc_line, att_line, warn_block = _format_draft_meta_lines(
         cc_addrs, draft_attachments, draft_attachment_warning
@@ -334,6 +338,7 @@ def render_action_required_plan(
     cc_addrs: Sequence[str] = (),
     draft_attachments: Sequence[DraftAttachmentSummary] = (),
     draft_attachment_warning: str = "",
+    orchestrator_label: str = "Orchestrator (Neon)",
 ) -> str:
     """Render the Blocking Gate implementation_plan.md for USER_ACTION_REQUIRED.
 
@@ -342,7 +347,7 @@ def render_action_required_plan(
         reason: Classification rationale.
         brief_items: Gathered Tier-2 and Google Drive context bullets.
         target_doc_id: Suggested Tier-2 reference document ID for post-action update.
-        needs_orchestrator_study: Whether post-Proceed triggers Orchestrator Carbon study.
+        needs_orchestrator_study: Whether post-Proceed triggers Brain Orchestrator study.
         suspicious_injection: Whether EmailSanitizer flagged prompt-injection cues.
         cal_section: Optional rendered alfred-calendar [HOLD]/confirmation section.
         keep_in_inbox: When True, omit archive-email and retain message in INBOX.
@@ -355,9 +360,10 @@ def render_action_required_plan(
         cc_addrs: Optional validated Cc addresses on the pre-created draft.
         draft_attachments: Optional Google Drive attachment summaries on the draft.
         draft_attachment_warning: Optional fallback warning if Drive attachment failed.
+        orchestrator_label: Display label for the Brain Orchestrator model in banners.
     """
     sec_banner, orch_block = _security_and_orchestrator_banners(
-        needs_orchestrator_study, suspicious_injection
+        needs_orchestrator_study, suspicious_injection, orchestrator_label
     )
     bullets = "\n".join(f"- {item}" for item in brief_items)
     targets = (

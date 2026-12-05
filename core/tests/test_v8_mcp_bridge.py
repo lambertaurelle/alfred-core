@@ -459,7 +459,7 @@ def test_mcp_four_tools_call_and_slow_timeout_guard(tmp_path: Path) -> None:
         assert dump_res["content"][0]["text"]
         serialized = json.dumps(agy.calls[-1])
         assert "alfred-life" in serialized or '"life"' in serialized
-        assert "gemini-pro-orchestrator" in serialized
+        assert "gemini-pro-orchestrator-neon" in serialized
 
         st_res = _call_mcp(
             port, token, 4, "tools/call",
