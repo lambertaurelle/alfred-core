@@ -353,7 +353,7 @@ def build_draft_reply_decision(
         cal_section: Pre-rendered calendar coordination Markdown block.
         eff_action: Effective CalendarTriageAction.
         spawn_live: Whether live Agy Gate spawning is enabled.
-        needs_orch: Whether Orchestrator Carbon study is requested.
+        needs_orch: Whether Brain Orchestrator (Orchestrator (Neon) by default) study is requested.
         suspicious_injection: Whether prompt-injection cues were detected.
         directives: Validated CognitiveTriageDirectives from cognitive triage.
         draft_composer: Optional GmailDraftComposerService for multipart Drive/Cc drafts.
@@ -375,6 +375,7 @@ def build_draft_reply_decision(
         msg.thread_id, needs_orch, suspicious_injection,
         keep_in_inbox=directives.keep_in_inbox, cc_addrs=safe_cc,
         draft_attachments=attached, draft_attachment_warning=warning,
+        orchestrator_label=settings.models.orchestrator_display_name(),
     )
     session = agy_manager.create_session(
         "alfred-inbox", msg.message_id, plan_md, spawn_live,

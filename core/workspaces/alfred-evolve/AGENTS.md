@@ -1,6 +1,6 @@
 # 🧬 Workspace `alfred-evolve` — Isolated Worktree Mono-Repo Evolution & Conflict-Free TDD Pipeline
 
-> **Model Routing (Brain)**: `gemini-pro-orchestrator` (User-Initiated or SPF/DKIM-Authenticated Owner Delegation)  
+> **Model Routing (Brain)**: `gemini-pro-orchestrator-neon` (`Orchestrator (Neon)`, User-Initiated or SPF/DKIM-Authenticated Owner Delegation)  
 > **Alfred Root & CLI**: `/root/Alfred` (`${ALFRED_ROOT_DIR:-/root/Alfred}/.venv/bin/alfred`)  
 > **Mandatory Pipeline**: **1. `evolve-qualifier` (`Read-Only`) $\rightarrow$ 2. `implementation_plan.md` Gate $\rightarrow$ 3. Isolated Pipeline (`tdd-red` $\rightarrow$ `tdd-green` $\rightarrow$ `doc-maintainer` $\rightarrow$ `tdd-verifier`) per `--mode` (`instance` | `upstream-pr` | `local-fork`)**
 

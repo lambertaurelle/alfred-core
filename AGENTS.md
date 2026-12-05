@@ -10,15 +10,15 @@
 
 | Workspace | Role | Primary Model | Stage 3 Execution |
 | :--- | :--- | :--- | :--- |
-| **`alfred-onboard`** | Interactive onboarding, modular flags, GCP OAuth2 & Drive taxonomy | `gemini-pro-orchestrator` (`Orchestrator (Carbon)`) | `plan-executor` (`Gemini 4 Hydrogen (High)`) |
-| **`alfred-life`** | General Family Office hub, cross-domain studies & `alfred_life_brain_dump` MCP | `gemini-pro-orchestrator` (`Orchestrator (Carbon)`) | `plan-executor` (`Gemini 4 Hydrogen (High)`) |
+| **`alfred-onboard`** | Interactive onboarding, modular flags, GCP OAuth2 & Drive taxonomy | `gemini-pro-orchestrator-neon` (`Orchestrator (Neon)`) | `plan-executor` (`Gemini 4 Hydrogen (High)`) |
+| **`alfred-life`** | General Family Office hub, cross-domain studies & `alfred_life_brain_dump` MCP | `gemini-pro-orchestrator-neon` (`Orchestrator (Neon)`) | `plan-executor` (`Gemini 4 Hydrogen (High)`) |
 | **`alfred-inbox`** | New email triage (0-token pre-filter + SPF/DKIM firewall + pre-materialized Drive-attached v1 drafts) | `gemini-4-hydrogen-high` (`Gemini 4 Hydrogen (High)`, `--effort high`) | `plan-executor` (`Gemini 4 Hydrogen (High)`) |
 | **`alfred-calendar`** | Multi-calendars, allowlisted `[HOLD]`s & strict self-invite exclusion | `gemini-4-hydrogen-high` (`Gemini 4 Hydrogen (High)`, `--effort high`) | `plan-executor` (`Gemini 4 Hydrogen (High)`) |
 | **`alfred-tasks`** | Google Tasks, RFC 3339 due dates & Google People Contacts directory | `gemini-4-hydrogen-high` (`Gemini 4 Hydrogen (High)`, `--effort high`) | `plan-executor` (`Gemini 4 Hydrogen (High)`) |
 | **`alfred-drive`** | Non-destructive Drive governance, 2-speed delta watcher & `_ALFRED_REFERENTIEL_` | `gemini-4-hydrogen-high` (`Gemini 4 Hydrogen (High)`, `--effort high`) | `plan-executor` / `drive-custodian` (`Gemini 4 Hydrogen (High)`) |
-| **`alfred-evolve`** | Isolated `git worktree` Mono-Repo evolution & `instance/` extensions | `gemini-pro-orchestrator` (`Orchestrator (Carbon)`) | `tdd-red` $\rightarrow$ `tdd-green` $\rightarrow$ `doc-maintainer` $\rightarrow$ `tdd-verifier` |
+| **`alfred-evolve`** | Isolated `git worktree` Mono-Repo evolution & `instance/` extensions | `gemini-pro-orchestrator-neon` (`Orchestrator (Neon)`) | `tdd-red` $\rightarrow$ `tdd-green` $\rightarrow$ `doc-maintainer` $\rightarrow$ `tdd-verifier` |
 
-*`agy` CLI note: never pass `--effort` when the selected model contains `orchestrator` (`Orchestrator (Carbon)`); Muscle & auto-archived `[SILENT]` traces use `gemini-4-hydrogen-high` (`--effort high`).*
+*`agy` CLI note: never pass `--effort` when the selected model contains `orchestrator` (`Orchestrator (Neon)`); Muscle & auto-archived `[SILENT]` traces use `gemini-4-hydrogen-high` (`--effort high`).*
 
 ---
 

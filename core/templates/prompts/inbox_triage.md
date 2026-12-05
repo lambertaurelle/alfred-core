@@ -16,7 +16,7 @@ Analyze the incoming email below and produce a JSON decision strictly conforming
   - `attachments_to_save` (`array`): list ONLY exact filenames from the email `Attachments:` header that should be archived to Google Drive (omit non-document images or unwanted terms/conditions). Include `parent_id` and `target_name` when specified by Section 5 custom rules or Tier-1 knowledge context.
 
 ## 2. Two-Speed Escalation Pipeline (`needs_orchestrator_study`)
-- Set `needs_orchestrator_study: true` ONLY when the matter is complex (tax, legal, estate/patrimony, multi-document Drive cross-referencing, delicate negotiation) and warrants a deep study by `study-orchestrator` (`Orchestrator (Carbon)` — `gemini-pro-orchestrator`, without `--effort`) after Gate approval prior to `Gemini 4 Hydrogen (High)` (`gemini-4-hydrogen-high`, `--effort high`) execution.
+- Set `needs_orchestrator_study: true` ONLY when the matter is complex (tax, legal, estate/patrimony, multi-document Drive cross-referencing, delicate negotiation) and warrants a deep study by `study-orchestrator` (`Orchestrator (Neon)` — `gemini-pro-orchestrator-neon`, without `--effort`) after Gate approval prior to `Gemini 4 Hydrogen (High)` (`gemini-4-hydrogen-high`, `--effort high`) execution.
 - Set `needs_orchestrator_study: false` for all straightforward or routine emails.
 
 ## 3. Available Tier-1 Truth Sheets (YAML Frontmatters)

@@ -10,7 +10,11 @@ from typing import Any
 
 import pytest
 
-from alfred.domain.feature_models import FeatureFlagsConfig, InboxFilterConfig
+from alfred.domain.feature_models import (
+    FeatureFlagsConfig,
+    InboxFilterConfig,
+    ModelRoutingConfig,
+)
 from alfred.domain.models import (
     AlfredPaths,
     AlfredSettings,
@@ -95,6 +99,7 @@ def _wire_triage_stack(
     *,
     spawn_live_agy: bool = False,
     cognitive_fn: Any = None,
+    models: ModelRoutingConfig | None = None,
 ) -> tuple[InboxTriageService, AgySessionManager, _MinimalGmailClient]:
     """Wire InboxTriageService with isolated StateStore, Gmail stub, and AgySessionManager."""
     paths = AlfredPaths.from_env(tmp_path)
@@ -106,6 +111,7 @@ def _wire_triage_stack(
             drive_knowledge_sync=False,
         ),
         inbox_filters=inbox_filters,
+        models=models or ModelRoutingConfig(),
         agy_sync_daemon_on_changes=False,
     )
     store = StateStore(paths)
@@ -223,7 +229,7 @@ def _attach_agy_spy(
 def test_routine_vs_escalated_action_required_live_session_routing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify routine USER_ACTION_REQUIRED uses Hydrogen (180s) while complex uses Carbon (600s)."""
+    """Verify routine USER_ACTION_REQUIRED uses Hydrogen (180s) while complex uses Neon (600s)."""
     triage, agy, _ = _wire_triage_stack(tmp_path, InboxFilterConfig(), spawn_live_agy=True)
     captured = _attach_agy_spy(agy, monkeypatch)
 
@@ -256,14 +262,24 @@ def test_routine_vs_escalated_action_required_live_session_routing(
     assert dec_complex.output_type == InboxOutputType.USER_ACTION_REQUIRED
     assert dec_complex.needs_orchestrator_study is True
     cmd_c, _, timeout_c = captured[-1]
-    assert cmd_c[cmd_c.index("--model") + 1] == "gemini-pro-orchestrator"
+    assert cmd_c[cmd_c.index("--model") + 1] == "gemini-pro-orchestrator-neon"
     assert "--effort" not in cmd_c and timeout_c == 600
+    assert dec_complex.session_id is not None
+    saved_session = StateStore(AlfredPaths.from_env(tmp_path)).conversations.load().sessions[
+        dec_complex.session_id
+    ]
+    assert saved_session.title.startswith("[Action · Neon Study]")
+    prompt_c = cmd_c[cmd_c.index("-p") + 1] if "-p" in cmd_c else cmd_c[cmd_c.index("--print") + 1]
+    assert prompt_c.startswith("# [Action · Neon Study]")
+    plan_c = dec_complex.implementation_plan_markdown or ""
+    assert "Orchestrator (Neon)" in plan_c
+    assert "Orchestrator Carbon" not in plan_c
 
 
 def test_escalated_draft_reply_spawns_carbon_orchestrator_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify escalated DRAFT_REPLY ('avenant au contrat') spawns Carbon (600s, no --effort)."""
+    """Verify escalated DRAFT_REPLY ('avenant au contrat') spawns Neon (600s, no --effort)."""
     triage, agy, _ = _wire_triage_stack(tmp_path, InboxFilterConfig(), spawn_live_agy=True)
     captured = _attach_agy_spy(agy, monkeypatch)
 
@@ -280,6 +296,46 @@ def test_escalated_draft_reply_spawns_carbon_orchestrator_session(
     assert dec_draft.output_type == InboxOutputType.DRAFT_REPLY
     assert dec_draft.needs_orchestrator_study is True
     cmd_d, _, timeout_d = captured[-1]
-    assert cmd_d[cmd_d.index("--model") + 1] == "gemini-pro-orchestrator"
+    assert cmd_d[cmd_d.index("--model") + 1] == "gemini-pro-orchestrator-neon"
     assert "--effort" not in cmd_d
     assert timeout_d == 600
+    plan_d = dec_draft.implementation_plan_markdown or ""
+    assert "Orchestrator (Neon)" in plan_d
+    assert "Orchestrator Carbon" not in plan_d
+
+
+def test_manual_carbon_yaml_override_action_required_routing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify manual Carbon YAML override spawns gemini-pro-orchestrator and Carbon Study."""
+    triage, agy, _ = _wire_triage_stack(
+        tmp_path,
+        InboxFilterConfig(),
+        spawn_live_agy=True,
+        models=ModelRoutingConfig(orchestrator_model="gemini-pro-orchestrator"),
+    )
+    captured = _attach_agy_spy(agy, monkeypatch)
+
+    complex_action = EmailMessage(
+        message_id="m_carbon_override",
+        thread_id="th_carbon_override",
+        sender="Tax Office <inspector@agency.example>",
+        recipient="owner@example.com",
+        subject="Action required: Mise en demeure / tax audit",
+        body_text="Formal notice regarding multi-year tax audit review.",
+        label_ids=["INBOX"],
+    )
+    dec = triage.process_message(complex_action, spawn_live_agy=True)
+    assert dec.output_type == InboxOutputType.USER_ACTION_REQUIRED
+    assert dec.needs_orchestrator_study is True
+    cmd, _, timeout = captured[-1]
+    assert cmd[cmd.index("--model") + 1] == "gemini-pro-orchestrator"
+    assert "--effort" not in cmd and timeout == 600
+    assert dec.session_id is not None
+    saved_session = StateStore(AlfredPaths.from_env(tmp_path)).conversations.load().sessions[
+        dec.session_id
+    ]
+    assert saved_session.title.startswith("[Action · Carbon Study]")
+    plan_override = dec.implementation_plan_markdown or ""
+    assert "Orchestrator (Carbon)" in plan_override
+    assert "Orchestrator (Neon)" not in plan_override

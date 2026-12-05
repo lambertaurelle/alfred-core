@@ -105,7 +105,7 @@ def test_delegation_cross_project_spawning_cwd_title_and_parent_link(
 def test_delegation_model_routing_orchestrator_vs_hydrogen(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify Carbon brain omits --effort while Hydrogen (High) muscle includes --effort high."""
+    """Verify Neon brain omits --effort while Hydrogen (High) muscle includes --effort high."""
     svc, _, _, agy_calls = _prepare_delegation_stack(tmp_path, monkeypatch)
 
     for brain_role in ("evolve", "life", "onboard"):
@@ -117,9 +117,9 @@ def test_delegation_model_routing_orchestrator_vs_hydrogen(
             mode=DelegationMode.OPEN_GATE,
         )
         cmd, _ = agy_calls[idx]
-        assert cmd[cmd.index("--model") + 1] == "gemini-pro-orchestrator"
+        assert cmd[cmd.index("--model") + 1] == "gemini-pro-orchestrator-neon"
         assert "--effort" not in cmd
-        assert rec.model_used == "gemini-pro-orchestrator"
+        assert rec.model_used == "gemini-pro-orchestrator-neon"
 
     for muscle_role in ("calendar", "tasks", "inbox"):
         idx = len(agy_calls)
