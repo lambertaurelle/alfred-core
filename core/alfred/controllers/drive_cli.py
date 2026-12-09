@@ -11,6 +11,7 @@ from alfred.domain.models import AlfredSettings
 from alfred.services.agy_daemon_sync import DaemonSyncStatus
 from alfred.services.agy_session_manager import AgySessionManager
 from alfred.services.drive_governance_service import DriveGovernanceService
+from alfred.services.drive_upload_service import DriveUploadService
 from alfred.services.drive_watcher_service import DriveWatcherService
 
 DRIVE_GOVERNANCE_COMMANDS = frozenset(
@@ -22,6 +23,7 @@ DRIVE_GOVERNANCE_COMMANDS = frozenset(
         "create-drive-shortcut",
     }
 )
+DRIVE_UPLOAD_COMMANDS = frozenset({"upload-drive"})
 
 
 def register_drive_governance_parsers(sub: Any) -> None:
@@ -51,6 +53,47 @@ def register_drive_governance_parsers(sub: Any) -> None:
     p_sc.add_argument("--target-id", required=True)
     p_sc.add_argument("--parent-id", required=True)
     p_sc.add_argument("--name", default="")
+    register_drive_upload_parsers(sub)
+
+
+def register_drive_upload_parsers(sub: Any) -> None:
+    """Register the upload-drive CLI subcommand with flag abbreviations disabled.
+
+    Args:
+        sub: Argparse subparsers collection attached to top-level alfred parser.
+    """
+    p_up = sub.add_parser("upload-drive", allow_abbrev=False)
+    p_up.add_argument("--file", required=True)
+    p_up.add_argument("--parent-id", "--folder-id", dest="parent_id", required=True)
+    p_up.add_argument("--name", "--rename", dest="target_name", default="")
+    p_up.add_argument("--overwrite", action="store_true")
+
+
+def dispatch_drive_upload_command(
+    upload_service: DriveUploadService,
+    settings: AlfredSettings,
+    args: argparse.Namespace,
+) -> int:
+    """Dispatch upload-drive with Drive feature gating and print DriveLocalUploadResult JSON.
+
+    Args:
+        upload_service: Wired DriveUploadService instance.
+        settings: Runtime settings providing modular feature gates.
+        args: Parsed CLI namespace.
+
+    Returns:
+        POSIX exit status code (0 on success).
+    """
+    if not (settings.features.drive_knowledge_sync or settings.features.drive_watcher):
+        return print_skipped_disabled("drive_knowledge_sync", "upload-drive")
+    result = upload_service.upload_local_file(
+        str(args.file),
+        str(args.parent_id),
+        target_name=str(args.target_name),
+        overwrite=bool(args.overwrite),
+    )
+    print(json.dumps(result.model_dump(mode="json"), indent=2, ensure_ascii=False))
+    return 0
 
 
 def dispatch_drive_governance_command(

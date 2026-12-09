@@ -12,6 +12,20 @@ from pathlib import Path
 
 import yaml
 
+_CORE_DIR = str(Path(__file__).resolve().parents[1])
+if _CORE_DIR not in sys.path:
+    sys.path.insert(0, _CORE_DIR)
+
+from scripts.security_hook_helpers import (  # noqa: E402
+    _extract_flag_values,
+    _has_forbidden_shell_syntax,
+    _is_safe_upsert_knowledge_args,
+    validate_upload_drive_command,
+)
+from scripts.security_hook_helpers import (  # noqa: E402
+    _is_allowed_double_quoted_ampersand as _is_allowed_double_quoted_ampersand,
+)
+
 PROTECTED_SECRET_TOKENS: tuple[str, ...] = (
     "signature_vault", "client_secret", "client_secrets.json", "client_secret.json",
     "token.json", "mcp_oauth.json", "oauth_pending.json", "leak_terms.txt", "instance/secrets",
@@ -42,13 +56,13 @@ DRIVE_EXCLUSIVE_SUBCOMMANDS: frozenset[str] = frozenset({
 })
 
 DRIVE_WATCHER_ISOLATED_SUBCOMMANDS: frozenset[str] = frozenset({
-    "upsert-knowledge", "save-attachment-to-drive",
+    "upsert-knowledge", "save-attachment-to-drive", "upload-drive",
 })
 
 INBOX_ALLOWED_SUBCOMMANDS: frozenset[str] = frozenset({
     "poll-inbox", "create-draft", "send-draft", "archive-email", "backfill-inbox-archives",
     "search-gmail", "read-thread", "list-attachments", "read-attachment",
-    "save-attachment-to-drive", "search-drive", "read-drive", "drive-read",
+    "save-attachment-to-drive", "upload-drive", "search-drive", "read-drive", "drive-read",
     "scan-knowledge", "load-knowledge", "list-knowledge", "get-knowledge",
     "upsert-knowledge", "list-events", "create-event", "confirm-event",
     "update-event", "delete-event", "query-freebusy", "list-calendars",
@@ -62,7 +76,7 @@ DRIVE_ALLOWED_SUBCOMMANDS: frozenset[str] = frozenset({
     "create-drive-shortcut", "init-drive", "discover-drive", "search-drive",
     "sync-drive", "read-drive", "drive-read", "scan-knowledge", "load-knowledge",
     "list-knowledge", "get-knowledge", "upsert-knowledge", "list-attachments",
-    "read-attachment", "save-attachment-to-drive", "delegate",
+    "read-attachment", "save-attachment-to-drive", "upload-drive", "delegate",
     "auth-status", "auth-google",
 })
 
@@ -159,22 +173,6 @@ def _extract_command_tokens(cmd: str) -> tuple[list[str], str]:
         return [], collapsed
 
 
-def _extract_flag_values(args: list[str], flag: str) -> list[str]:
-    """Extract all CLI values passed for --flag val or --flag=val."""
-    values: list[str] = []
-    idx = 0
-    while idx < len(args):
-        tok = args[idx]
-        if tok == flag and idx + 1 < len(args):
-            values.append(args[idx + 1])
-            idx += 2
-            continue
-        if tok.startswith(flag + "="):
-            values.append(tok[len(flag) + 1 :])
-        idx += 1
-    return values
-
-
 def _find_protected_secret_hit(tool_name: str, tool_input: Mapping[str, object]) -> str | None:
     """Return matched secret token if tool_input touches vault or OAuth secret files."""
     lower_tool = tool_name.lower()
@@ -227,68 +225,6 @@ def _is_allowed_artifact_path(raw_path: str) -> bool:
     return str(resolved).startswith(str(allowed_root) + "/")
 
 
-def _is_allowed_double_quoted_ampersand(cmd: str, double_start: int, idx: int) -> bool:
-    """Allow a single '&' inside double quotes only for localhost OAuth redirect URLs."""
-    if cmd[idx : idx + 2] == "&&":
-        return False
-    prefix = cmd[double_start:idx].lower()
-    return prefix.startswith(("http://localhost:", "http://localhost/", "http://127.0.0.1:"))
-
-
-def _has_forbidden_shell_syntax(cmd: str) -> bool:
-    """Detect unsafe shell chaining, substitutions, newlines, or redirections outside '...'."""
-    in_single = False
-    in_double = False
-    double_start = 0
-    escaped = False
-    idx = 0
-    while idx < len(cmd):
-        ch = cmd[idx]
-        if in_single:
-            if ch == "'":
-                in_single = False
-            idx += 1
-            continue
-        if escaped:
-            if ch in {"\n", "\r"}:
-                return True
-            escaped = False
-            idx += 1
-            continue
-        if ch == "\\":
-            escaped = True
-            idx += 1
-            continue
-        if not in_double and ch == "'":
-            in_single = True
-            idx += 1
-            continue
-        if ch == '"':
-            in_double = not in_double
-            if in_double:
-                double_start = idx + 1
-            idx += 1
-            continue
-        if ch == "&" and in_double and _is_allowed_double_quoted_ampersand(cmd, double_start, idx):
-            idx += 1
-            continue
-        if ch in {"`", "\n", "\r", ";", "|", "&", ">", "<"}:
-            return True
-        if cmd[idx : idx + 2] in {"$(", "$'", "<(", ">("}:
-            return True
-        idx += 1
-    return in_single or in_double or escaped
-
-
-def _is_safe_upsert_knowledge_args(rest: list[str]) -> bool:
-    """Ensure upsert-knowledge --body-file does not exfiltrate settings.yaml or secrets."""
-    for body_file in _extract_flag_values(rest, "--body-file"):
-        norm = body_file.replace("\\", "/").lower()
-        if "settings.yaml" in norm or "instance/secrets" in norm:
-            return False
-    return True
-
-
 def _is_allowed_inbox_command(cmd: str) -> bool:
     """Validate that cmd is a single whitelisted alfred CLI subcommand for alfred-inbox."""
     if not cmd or _has_forbidden_shell_syntax(cmd):
@@ -324,6 +260,58 @@ def _is_allowed_drive_command(cmd: str) -> bool:
         if not targets or any(t in {"evolve", "alfred-evolve"} for t in targets):
             return False
     return not (subcmd == "upsert-knowledge" and not _is_safe_upsert_knowledge_args(rest))
+
+
+def _evaluate_upload_drive_isolation(
+    cmd: str,
+    tokens: list[str],
+    lower_tokens: list[str],
+    norm_cmd: str,
+    cwd: str,
+    drive_watcher_enabled: bool,
+) -> dict[str, str] | None:
+    """Validate upload-drive invocations across all workspaces when present in cmd."""
+    collapsed_cmd = cmd.replace("''", "").replace('""', "").lower()
+    mentions_upload = (
+        "upload-drive" in norm_cmd
+        or "upload-drive" in lower_tokens
+        or "upload-drive" in collapsed_cmd
+    )
+    if not mentions_upload:
+        return None
+    raw_ws = cmd.split()
+    is_direct = (
+        len(tokens) >= 2
+        and len(raw_ws) >= 2
+        and (tokens[0] in ALLOWED_ALFRED_BINARIES or Path(tokens[0]).name == "alfred")
+        and tokens[1] == "upload-drive"
+        and raw_ws[0] == tokens[0]
+        and raw_ws[1] == "upload-drive"
+    )
+    if not is_direct:
+        return {
+            "decision": "deny",
+            "reason": (
+                "upload-drive must be invoked directly via 'alfred upload-drive' "
+                "without wrappers or obfuscation."
+            ),
+        }
+    if drive_watcher_enabled and not _is_drive_cwd(cwd):
+        return {
+            "decision": "deny",
+            "reason": (
+                "'upload-drive' is isolated to alfred-drive when features.drive_watcher is true; "
+                "delegate via 'alfred delegate --to drive'."
+            ),
+        }
+    reason = validate_upload_drive_command(
+        cmd,
+        tokens[2:],
+        _resolve_root_dir(cwd),
+        untrusted_ws=_is_untrusted_content_cwd(cwd),
+        cwd=cwd,
+    )
+    return {"decision": "deny", "reason": reason} if reason is not None else None
 
 
 def _evaluate_command_isolation(
@@ -373,7 +361,9 @@ def _evaluate_command_isolation(
                     "delegate via 'alfred delegate --to drive'."
                 ),
             }
-    return None
+    return _evaluate_upload_drive_isolation(
+        cmd, tokens, lower_tokens, norm_cmd, cwd, drive_watcher_enabled
+    )
 
 
 def _evaluate_workspace_sandbox(

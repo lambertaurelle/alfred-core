@@ -73,6 +73,7 @@ git clone https://github.com/<owner>/alfred-core.git ~/Alfred && cd ~/Alfred && 
 .venv/bin/alfred status-onboarding --json && .venv/bin/alfred auth-status --workspace alfred-life --probe --json
 .venv/bin/alfred scan-knowledge && .venv/bin/alfred poll-inbox --spawn-agy --cognitive-agy
 .venv/bin/alfred create-draft --to "<recipient>" [--cc "<cc>"] --subject "<subject>" --body "<body>" [--thread-id "<th_id>"] [--drive-file-id "<file_id>"]
+.venv/bin/alfred upload-drive --file "<path>" --parent-id "<folder_id>" [--name "<name>"] [--overwrite]
 .venv/bin/alfred list-calendars && .venv/bin/alfred list-tasks
 .venv/bin/alfred install-routines && .venv/bin/alfred status-routines && .venv/bin/alfred housekeeping [--dry-run]
 ```
