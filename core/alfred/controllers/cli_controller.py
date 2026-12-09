@@ -27,7 +27,9 @@ from alfred.controllers.calendar_cli import (
 )
 from alfred.controllers.drive_cli import (
     DRIVE_GOVERNANCE_COMMANDS,
+    DRIVE_UPLOAD_COMMANDS,
     dispatch_drive_governance_command,
+    dispatch_drive_upload_command,
     register_drive_governance_parsers,
 )
 from alfred.controllers.evolve_cli import (
@@ -66,6 +68,7 @@ from alfred.services.auth_broker_service import AuthBrokerService
 from alfred.services.delegation_service import DelegationService
 from alfred.services.drive_governance_service import DriveGovernanceService
 from alfred.services.drive_service import DriveService
+from alfred.services.drive_upload_service import DriveUploadService
 from alfred.services.drive_watcher_service import DriveWatcherService
 from alfred.services.evolve_worktree_service import EvolveWorktreeService
 from alfred.services.gmail_draft_composer_service import GmailDraftComposerService
@@ -122,6 +125,7 @@ class CliController:
         draft_composer: GmailDraftComposerService | None = None,
         housekeeping_service: AgyHousekeepingService | None = None,
         auth_broker: AuthBrokerService | None = None,
+        drive_upload_service: DriveUploadService | None = None,
     ) -> None:
         """Initialize the V8 CLI controller with injected domain services.
 
@@ -153,6 +157,7 @@ class CliController:
             draft_composer: Optional GmailDraftComposerService for create-draft CLI subcommand.
             housekeeping_service: Optional AgyHousekeepingService for housekeeping CLI subcommand.
             auth_broker: Optional AuthBrokerService for OAuth diagnostics & alert envelopes.
+            drive_upload_service: Optional DriveUploadService for local-to-Drive uploads.
         """
         self._knowledge = knowledge_service
         self._drive = drive_service
@@ -181,6 +186,7 @@ class CliController:
         self._draft_composer = draft_composer
         self._housekeeping = housekeeping_service
         self._auth_broker = auth_broker
+        self._drive_upload = drive_upload_service
 
     def run(self, argv: list[str]) -> int:
         """Parse CLI arguments and execute the requested Alfred V8 workflow.
@@ -224,6 +230,8 @@ class CliController:
             )
         if cmd in DRIVE_GOVERNANCE_COMMANDS:
             return self._dispatch_drive_governance(cmd, args)
+        if cmd in DRIVE_UPLOAD_COMMANDS:
+            return self._dispatch_drive_upload(args)
         if cmd in ONBOARDING_AND_BRIDGE_COMMANDS:
             return self._dispatch_onboarding_bridge(cmd, args)
         if cmd in EVOLVE_COMMANDS:
@@ -267,6 +275,14 @@ class CliController:
             paths, self._settings, self._store, self._drive, gov, self._knowledge, agy
         )
         return dispatch_drive_governance_command(cmd, gov, watcher, self._agy, self._settings, args)
+
+    def _dispatch_drive_upload(self, args: argparse.Namespace) -> int:
+        """Ensure lazy DriveUploadService exists and dispatch upload-drive."""
+        paths = self._paths or AlfredPaths.from_env()
+        svc = self._drive_upload or DriveUploadService(
+            paths, self._settings, self._store, self._drive
+        )
+        return dispatch_drive_upload_command(svc, self._settings, args)
 
     def _dispatch_onboarding_bridge(self, cmd: str, args: argparse.Namespace) -> int:
         """Ensure lazy fallback services exist and dispatch onboarding/bridge commands."""

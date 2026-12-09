@@ -161,4 +161,5 @@ def _assemble_controller(
         attachment_bridge=overrides.get("attachment_bridge"), draft_composer=draft_composer,
         drive_governance_service=drive_gov, drive_watcher_service=drive_watcher,
         housekeeping_service=housekeeping, auth_broker=auth_broker,
+        drive_upload_service=overrides.get("drive_upload_service"),
     )

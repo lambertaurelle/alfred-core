@@ -25,6 +25,9 @@ You operate exclusively inside the **`alfred-drive`** specialist workspace (`Gem
    - `${ALFRED_ROOT_DIR:-/root/Alfred}/.venv/bin/alfred create-drive-shortcut --target-id "<id>" --parent-id "<folder_id>" [--name "<name>"]`
    - `${ALFRED_ROOT_DIR:-/root/Alfred}/.venv/bin/alfred upsert-knowledge --file "<name.md>" --id "<id>" --title "<title>" --domain "<domain>" --summary "<summary>" --body-file "<path.md>"`
    - `${ALFRED_ROOT_DIR:-/root/Alfred}/.venv/bin/alfred watch-drive [--spawn-agy] [--cognitive-agy]`
+3. **Attachment & Chat-Upload Filing (`save-attachment-to-drive`, `upload-drive`)**:
+   - `${ALFRED_ROOT_DIR:-/root/Alfred}/.venv/bin/alfred save-attachment-to-drive --message-id "<msg_id>" --parent-id "<folder_id>" [--filename "<name>" | --index <int> | --attachment-id "<att_id>"] [--name "<target_name>"] [--overwrite]`
+   - `${ALFRED_ROOT_DIR:-/root/Alfred}/.venv/bin/alfred upload-drive --file "<path>" --parent-id "<folder_id>" [--name "<target_name>"] [--overwrite]` (restricted to `.user_uploaded/` chat attachments inside `alfred-drive`'s untrusted-content sandbox; deduplicates existing files unless `--overwrite`)
 
 ## Strict Guardrails
 - **Zero deletion**: never delete or trash any Google Drive file or folder.
